@@ -1,0 +1,18 @@
+# Short commands for the project. Run `make <target>` from ~/bda_project
+# with the venv active (source .venv/bin/activate).
+.RECIPEPREFIX = >
+.PHONY: help llm-server llm-test llm-stats
+
+help:
+> @echo "make llm-server   start the shared LLM server (leave it running in its own terminal)"
+> @echo "make llm-test     send one LibreLog-style prompt to the server"
+> @echo "make llm-stats    show LLM-call counts per run"
+
+llm-server:
+> uvicorn llm_server.server:app --host 127.0.0.1 --port 8000 --workers 1
+
+llm-test:
+> python -m llm_server.client
+
+llm-stats:
+> @curl -s http://127.0.0.1:8000/stats | python -m json.tool

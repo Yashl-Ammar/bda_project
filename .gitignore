@@ -17,3 +17,7 @@ derby.log
 # Editor / OS
 .vscode/
 .DS_Store
+
+# Claude Code (local only)
+CLAUDE.md
+.claude/
