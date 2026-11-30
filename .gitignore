@@ -1,0 +1,19 @@
+# Python
+.venv/
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+
+# Data, models and run outputs (too large for Git)
+data/
+models/
+output/
+runs/
+*.parquet
+spark-warehouse/
+metastore_db/
+derby.log
+
+# Editor / OS
+.vscode/
+.DS_Store
