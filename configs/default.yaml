@@ -4,6 +4,7 @@
 
 paths:
   data: data/loghub2            # data/loghub2/<System>/<System>_full.log*
+  preprocessed: data/preprocessed  # Stage 1 Parquet output, one folder per system
   runs: runs                    # bulky raw outputs (git-ignored)
   results: results              # small results for the report (committed)
 

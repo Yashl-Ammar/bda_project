@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import sys
+from pathlib import Path
 
 from pyspark.sql import SparkSession
 
@@ -15,6 +16,11 @@ def get_spark(cfg: dict, app_name: str = "bda") -> SparkSession:
     # machine): PySpark refuses to run when driver and worker versions differ.
     os.environ["PYSPARK_PYTHON"] = sys.executable
     os.environ["PYSPARK_DRIVER_PYTHON"] = sys.executable
+    # Workers must be able to import this project's packages (pipeline, llm_server).
+    root = str(Path(__file__).resolve().parent.parent)
+    paths = [p for p in os.environ.get("PYTHONPATH", "").split(os.pathsep) if p]
+    if root not in paths:
+        os.environ["PYTHONPATH"] = os.pathsep.join([root, *paths])
     spark = (
         SparkSession.builder.appName(app_name)
         .master(s["master"])
