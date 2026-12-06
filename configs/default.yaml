@@ -1,0 +1,35 @@
+# Settings shared by every method (docs/PLAN.md §5, fairness rules).
+# Every method reads this one file. Change a value only on purpose, and record
+# the commit hash with each result.
+
+paths:
+  data: data/loghub2            # data/loghub2/<System>/<System>_full.log*
+  runs: runs                    # bulky raw outputs (git-ignored)
+  results: results              # small results for the report (committed)
+
+spark:
+  master: local[6]              # 12 cores, but leave room for Redis, the LLM server and the OS
+  driver_memory: 4g             # WSL has 12 GB; the LLM server also needs RAM
+  shuffle_partitions: 24
+  local_ip: 127.0.0.1           # same as SPARK_LOCAL_IP
+
+redis:
+  host: 127.0.0.1
+  port: 6379
+  db: 0
+  key_prefix: bda               # keys are <prefix>:<run_id>:..., a fresh namespace per run
+  claim_ttl_s: 600              # a crashed claimer's lock expires after this
+
+llm:
+  url: http://127.0.0.1:8000    # llm_server, run with --workers 1
+  timeout_s: 900
+
+librelog:                       # the reproduction's settings (~/librelog-repro)
+  regex_sample: 3               # logs per prompt (K)
+  max_retries: 3
+  seed: 42
+
+partitioning:                   # tuned once in Stage 3 (no LLM), then frozen
+  salt_factor: null
+  lsh_num_perm: null
+  reconcile_jaccard_threshold: null

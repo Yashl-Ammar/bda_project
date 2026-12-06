@@ -1,13 +1,14 @@
 # Short commands for the project. Run `make <target>` from ~/bda_project
 # with the venv active (source .venv/bin/activate).
 .RECIPEPREFIX = >
-.PHONY: help llm-server llm-test llm-stats data
+.PHONY: help llm-server llm-test llm-stats data smoke
 
 help:
 > @echo "make llm-server   start the shared LLM server (leave it running in its own terminal)"
 > @echo "make llm-test     send one LibreLog-style prompt to the server"
 > @echo "make llm-stats    show LLM-call counts per run"
 > @echo "make data         download Loghub-2.0 into data/loghub2 (links the 5 datasets we already have)"
+> @echo "make smoke        end-to-end check: Spark reads Apache, Redis stores keys, the LLM server parses one line"
 
 llm-server:
 > uvicorn llm_server.server:app --host 127.0.0.1 --port 8000 --workers 1
@@ -20,3 +21,6 @@ llm-stats:
 
 data:
 > python scripts/download_loghub2.py
+
+smoke:
+> python scripts/smoke_test.py

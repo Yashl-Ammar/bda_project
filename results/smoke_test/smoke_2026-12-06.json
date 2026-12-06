@@ -1,0 +1,64 @@
+{
+  "date": "2026-12-06T19:42:52",
+  "commit": "6f54a6c-dirty",
+  "dataset": "Apache",
+  "spark": {
+    "ok": true,
+    "spark_version": "4.3.0",
+    "master": "local[6]",
+    "raw_log_lines": 51978,
+    "structured_rows": 51978,
+    "top_tokens": [
+      [
+        "[client",
+        31089
+      ],
+      [
+        "not",
+        24330
+      ],
+      [
+        "File",
+        20861
+      ],
+      [
+        "does",
+        20861
+      ],
+      [
+        "exist:",
+        20861
+      ]
+    ],
+    "first_content": "LDAP: Built with OpenLDAP LDAP SDK",
+    "seconds": 4.52
+  },
+  "redis": {
+    "ok": true,
+    "namespace": "bda:smoke-20261206-194302",
+    "redis_version": "8.0.5",
+    "set_get": "PacketResponder <*> for block <*> terminating",
+    "first_claim": true,
+    "second_claim": false,
+    "claim_owner": "partition-0",
+    "claim_ttl_s": 600,
+    "keys_deleted": 2,
+    "seconds": 0.0035
+  },
+  "llm": {
+    "ok": true,
+    "gpu": "NVIDIA GeForce RTX 3070",
+    "log_line": "LDAP: Built with OpenLDAP LDAP SDK",
+    "response": "`LDAP: Built with OpenLDAP LDAP SDK`",
+    "client_seconds": 8.65,
+    "server_stats": {
+      "calls_total": 1.0,
+      "calls_first": 1.0,
+      "prompt_tokens": 136.0,
+      "output_tokens": 10.0,
+      "queue_wait_s": 1.6689300537109375e-06,
+      "gen_s": 8.63533878326416
+    }
+  },
+  "ok": true
+}
