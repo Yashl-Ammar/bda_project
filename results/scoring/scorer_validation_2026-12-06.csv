@@ -1,0 +1,12 @@
+check,target,identical,old_seconds,new_seconds
+serial 3_sorted.csv: pandas score() vs streaming score_librelog_output(),Apache,True,40,0.2
+serial 3_sorted.csv: pandas score() vs streaming score_librelog_output(),Zookeeper,True,44,0.3
+serial 3_sorted.csv: pandas score() vs streaming score_librelog_output(),Linux,True,18,0.6
+serial 3_sorted.csv: pandas score() vs streaming score_librelog_output(),Proxifier,True,20,0.1
+serial 3_sorted.csv: pandas score() vs streaming score_librelog_output(),OpenSSH,True,700,2.5
+parallel predictions: evaluate_pandas() vs Spark evaluate(),Apache oracle single_private_P1,True,,
+parallel predictions: evaluate_pandas() vs Spark evaluate(),Apache oracle length_private_P4,True,,
+parallel predictions: evaluate_pandas() vs Spark evaluate(),Apache oracle length_live_P4,True,,
+parallel predictions: evaluate_pandas() vs Spark evaluate(),Apache oracle hash_private_P4,True,,
+parallel predictions: evaluate_pandas() vs Spark evaluate(),Apache oracle hash_live_P4,True,,
+parallel predictions: evaluate_pandas() vs Spark evaluate(),Apache LLM length_live_P4,True,,

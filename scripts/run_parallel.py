@@ -37,7 +37,7 @@ from pipeline.config import dataset_files, git_commit, load_config  # noqa: E402
 from pipeline.librelog_bridge import DEFAULT_MODEL  # noqa: E402
 from pipeline.parallel import parse_method, run_partition  # noqa: E402
 from pipeline.partitioning import assign, load_logs, params  # noqa: E402
-from pipeline.scoring import _lunar, regex_to_template, score  # noqa: E402
+from pipeline.scoring import _lunar, regex_to_template, score, score_pairs  # noqa: E402
 from pipeline.spark import get_spark  # noqa: E402
 from pipeline.store import RunStore  # noqa: E402
 
@@ -68,8 +68,8 @@ def prepare_store(cfg, run_id: str, out_dir: Path) -> None:
         log(f"resume: released {len(stale)} unfinished claims")
 
 
-def evaluate(system: str, gt_csv: Path, pred: pd.DataFrame) -> dict:
-    """Standard scores plus consistency metrics."""
+def evaluate_pandas(system: str, gt_csv: Path, pred: pd.DataFrame) -> dict:
+    """Reference implementation (per-line pandas); used only to validate evaluate()."""
     correct = _lunar()[0]
     gt = pd.read_csv(gt_csv, dtype=str, keep_default_na=False)
     gt["LineId"] = gt["LineId"].astype("int64")
@@ -89,6 +89,39 @@ def evaluate(system: str, gt_csv: Path, pred: pd.DataFrame) -> dict:
     out["conflict_events"] = int((per_event.templates > 1).sum())
     out["conflict_events_cross_part"] = int(((per_event.templates > 1) & (per_event.parts > 1)).sum())
     out["extra_templates"] = int((per_event.templates - 1).sum())
+    return out
+
+
+def evaluate(spark, gt_csv: Path, pred_dir: Path) -> dict:
+    """Standard scores plus consistency metrics, computed from Spark aggregates.
+
+    Spark joins predictions to the ground truth and counts (true template,
+    regex) pairs and (event, regex, partition) triples; only these small
+    tables reach the driver, so memory does not grow with the dataset.
+    Gives the same numbers as evaluate_pandas (results/scoring/).
+    """
+    correct = _lunar()[0]
+    gt = (spark.read.option("header", True).option("escape", '"').csv(str(gt_csv))
+          .select(F.col("LineId").cast("long").alias("LineId"), "EventId", "EventTemplate")
+          .fillna({"EventTemplate": ""}))
+    j = (gt.join(spark.read.parquet(str(pred_dir)), "LineId", "left")
+         .fillna({"regex": "", "part": -1}).cache())
+    pairs = {(r[0], r[1]): r[2] for r in j.groupBy("EventTemplate", "regex").count().collect()}
+    out = {"missing_lines": sum(c for (g, rx), c in pairs.items() if rx == "")}
+    out.update(score_pairs(pairs))
+    norm = {}
+    per_event = {}
+    for ev_id, rx, part in j.select("EventId", "regex", "part").distinct().collect():
+        if rx not in norm:
+            norm[rx] = correct(regex_to_template(rx))
+        ts, ps = per_event.setdefault(ev_id, (set(), set()))
+        ts.add(norm[rx])
+        ps.add(part)
+    j.unpersist()
+    out["events"] = len(per_event)
+    out["conflict_events"] = sum(1 for ts, ps in per_event.values() if len(ts) > 1)
+    out["conflict_events_cross_part"] = sum(1 for ts, ps in per_event.values() if len(ts) > 1 and len(ps) > 1)
+    out["extra_templates"] = sum(len(ts) - 1 for ts, ps in per_event.values())
     return out
 
 
@@ -125,8 +158,7 @@ def run_one(spark, cfg, system: str, method: str, P: int, run: str, oracle: bool
     wall = time.time() - t0
 
     parts = [json.loads(p.read_text()) for p in sorted(out_dir.glob("part-*/done.json"))]
-    pred = spark.read.parquet(str(out_dir / "predictions")).toPandas()
-    ev = evaluate(system, dataset_files(cfg, system)["structured"], pred)
+    ev = evaluate(spark, dataset_files(cfg, system)["structured"], out_dir / "predictions")
     s = lambda k: sum(p[k] for p in parts)  # noqa: E731
     stats = {
         "dataset": system, "method": method, "P": P, "oracle": oracle,
