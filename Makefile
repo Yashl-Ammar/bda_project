@@ -1,7 +1,7 @@
 # Short commands for the project. Run `make <target>` from ~/bda_project
 # with the venv active (source .venv/bin/activate).
 .RECIPEPREFIX = >
-.PHONY: help llm-server llm-test llm-stats data smoke preprocess serial-small serial-rest
+.PHONY: help llm-server llm-test llm-stats data smoke preprocess serial-small serial-rest partition-quality
 
 help:
 > @echo "make llm-server   start the shared LLM server (leave it running in its own terminal)"
@@ -12,6 +12,7 @@ help:
 > @echo "make preprocess   Stage 1: Spark preprocessing of all 14 datasets into data/preprocessed (Parquet)"
 > @echo "make serial-small Stage 2: serial LibreLog on the 5 small datasets (rerun to resume after a stop)"
 > @echo "make serial-rest  Stage 2: serial LibreLog on the other 10 datasets, one process each (rerun to resume)"
+> @echo "make partition-quality Stage 3: partition-quality report, no LLM (rerun to resume)"
 
 llm-server:
 > uvicorn llm_server.server:app --host 127.0.0.1 --port 8000 --workers 1
@@ -36,3 +37,6 @@ serial-small:
 
 serial-rest:
 > bash scripts/run_serial_queue.sh OpenSSH HPC HDFS Spark BGL Hadoop HealthApp OpenStack Thunderbird Mac
+
+partition-quality:
+> python scripts/partition_quality.py Apache Zookeeper Linux Proxifier Mac OpenSSH HPC --P 4 8 12

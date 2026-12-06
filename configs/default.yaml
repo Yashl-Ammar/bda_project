@@ -31,6 +31,10 @@ librelog:                       # the reproduction's settings (~/librelog-repro)
   seed: 42
 
 partitioning:                   # tuned once in Stage 3 (no LLM), then frozen
-  salt_factor: null
-  lsh_num_perm: null
+  # Provisional values (2026-12-06), used for the first Stage 3 runs on the
+  # small datasets. To be tuned on a sample of a large dataset, then frozen.
+  salt_factor: 1.0              # target unit size = logs / (P * salt_factor)
+  lsh_num_perm: 64              # MinHash permutations
+  lsh_threshold: 0.5            # LSH Jaccard threshold for clustering token sets
+  lsh_token_min_frac: 0.0001    # frequent token: doc freq >= this share of logs
   reconcile_jaccard_threshold: null
