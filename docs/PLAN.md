@@ -17,7 +17,11 @@ LLM log parsers (LibreLog, LUNAR, MicLog, UNLEASH) rely on a template cache to a
 
 **Research question:** How can LLM log parsing be parallelized without losing cache effectiveness or template consistency?
 
-**Approach:** LibreLog runs on Spark. Large length buckets are split with MinHash/LSH plus salting, and the partitions share a template store in Redis (atomic claims prevent duplicate LLM calls). Templates are then reconciled across partitions with MinHash.
+**Approach:** LibreLog runs on Spark, and the partitions share a template store in Redis (atomic claims prevent duplicate LLM calls). Large length buckets are split with MinHash/LSH plus salting, and templates are reconciled across partitions with MinHash.
+
+**Focus (decided 2026-12-06, after D1/D2 on all 14 datasets):**
+- **Headline:** sharing. A shared template store keeps LLM calls and template consistency at serial level where separate caches per worker lose them. The evidence is strongest on OpenSSH, HPC and Thunderbird, where 9.5–22% of logs belong to templates that span length buckets.
+- **Speed:** splitting large buckets is kept as a BDA technique and a reported ablation. On one GPU it is modelled to add at most 1.08–1.30× over length partitioning. See `GAP_ANALYSIS.md` (U1, U3) and `results/diagnostics/`.
 
 **Course requirements covered:**
 
@@ -37,6 +41,7 @@ LLM log parsers (LibreLog, LUNAR, MicLog, UNLEASH) rely on a template cache to a
 | Wall-clock speedup | Also measured, on **full HDFS** (11M logs) once the pipeline is complete. Changed 2026-12-06 from "a smaller dataset". Small datasets spend most of their time on the LLM (93% of our Apache run), so no configuration can show a speedup on them. HDFS is large but cheap to parse: 274 s of LLM time out of 1,253 s in the LibreLog paper. A subset is worse, because a smaller sample spends a larger share of its time on the LLM. |
 | Scale | Aim for the **full 50M-log run** (see the estimate in Section 3) |
 | Template sharing | **Redis first**. Fallback: sharing between rounds (broadcast templates after each round) |
+| Headline | **Sharing and consistency**, not speed (decided 2026-12-06). Main comparison: `length_live` vs `length_private` |
 | Fair comparison | Every configuration uses the same LLM (Llama-3-8B-Instruct, 4-bit), the same standard Loghub-2.0 evaluator and the same hardware |
 
 ### Things to watch
@@ -111,16 +116,19 @@ Based on LibreLog's paper (5.94 h for all of Loghub-2.0 on an A100, of which 4.2
 ### Checkpoints
 
 - **After the Stage 0 download:** run D1/D2 on HDFS, Spark, BGL and Thunderbird. Both need only the ground truth, no LLM (script: `~/librelog-repro/scripts/diagnostics.py`).
-  - **D1:** the share of templates (and of their logs) whose logs have more than one token length. It shows how many cache hits length partitioning loses. On the 5 small datasets: 0–3% of logs.
+  - **D1:** the share of templates (and of their logs) whose logs have more than one token length. It shows how many cache hits length partitioning loses. On the 5 small datasets: 0–3% of logs. **Done 2026-12-06 for all 14:** OpenSSH 22.0%, HPC 13.6%, Thunderbird 9.5%, BGL 3.6%, the rest at most 2.7%.
   - **D2:** the share of logs in the largest length bucket. Speedup cap for length-only partitioning = total logs ÷ largest bucket. On the small datasets: 1.98–3.21×, Mac 7.80×.
   - **Why:** speedup is only possible on the large datasets, and we don't yet know whether the length cap binds there.
+  - **Outcome (2026-12-06):** the largest buckets on the large datasets are only 19–25% of logs (caps 3.96–5.23×). The model gives at most 1.08–1.30× gain from splitting, and about 1.0× if LLM calls overlap with grouping. This led to the sharing focus in §1.
 - **End of Stage 2 (serial on full HDFS):** the first large-data run. Record time per stage, LLM calls and peak memory (RSS).
   - If serial runs out of memory or thrashes swap at 11M lines, fix memory before planning the 16M-line datasets.
   - Use its real slowdown against the paper to redo the §3 estimates.
 - **End of Stage 3:** revise the partitioning before spending GPU time unless **both** of these hold:
   - MinHash/LSH keeps templates together better than naive hashing and better than a random split of the same buckets.
-  - On at least one large dataset, the length-bucket cap is **below the Amdahl bound** (total time ÷ LLM time, §2). Otherwise `length_exact` already reaches the bound and LSH adds nothing.
+  - On at least one large dataset, splitting is predicted to beat length partitioning by more than about 1.1×, using the model in `results/diagnostics/speedup_model_2026-12-06.csv` with measured values in place of line counts.
   - Estimate the cap from per-bucket **grouping time**, not line counts. Grouping cost depends on how many clusters a bucket has, not only on its size.
+  - If this fails, it doesn't stop the project, since the headline is sharing. Keep the LSH methods as an ablation on HDFS and Spark only, and spend the GPU time on the sharing comparison.
+  - Also measure the extra LLM calls that separate caches cause per length bucket: the number of extra template-and-length pairs, from ground truth. It predicts the `length_live` vs `length_private` gap.
 - **Before Stage 5:** the claim key is defined (§2, Redis design choices).
 - **End of Stage 5:** if Redis sharing doesn't work on small datasets, switch to sharing between rounds.
 
@@ -141,6 +149,7 @@ Each method changes only partitioning, sharing or reconciliation; everything els
 | `length_exact` | whole length bucket, grouping only | one global LLM loop over all groups | no | **The baseline to beat:** exactly serial's groups, calls and accuracy, with grouping in parallel |
 | `hash_private` | hash of line ID | separate caches | no | Cost of blind splitting (UNLEASH-style) |
 | `length_private` | whole length bucket | separate caches | no | LUNAR-style baseline and its speedup cap |
+| `length_live` | whole length bucket | live Redis + claims | no | **Headline:** does sharing alone recover serial calls and consistency? Same partitions as `length_private` |
 | `hash_live` | hash | live Redis | no | Does sharing alone fix duplicate calls? |
 | `random_split_live` | length buckets, large ones split at random (salting without LSH) | live Redis + claims | no | What LSH adds over plain salting |
 | `lsh_private` | LSH + salting | separate caches | no | Does LSH alone keep similar lines together? |
@@ -150,7 +159,8 @@ Each method changes only partitioning, sharing or reconciliation; everything els
 | `serial_rec` | 1 partition | none | yes | Control: what reconciliation alone does to serial output |
 
 **Runs**
-- **Accuracy:** all methods on the 5 small datasets. LSH variants also on HDFS, because the small datasets have buckets too small to test splitting.
+- **Accuracy:** all methods on the 5 small datasets, plus **OpenSSH and HPC** (0.64M and 0.43M logs; D1 22.0% and 13.6%). LSH variants also on HDFS, because the small datasets have buckets too small to test splitting.
+- **Sharing headline at scale:** `serial`, `length_private` and `length_live` on Thunderbird (D1 9.5%, 16.6M logs), if serial fits in memory (HDFS checkpoint).
 - **Scaling:** `serial`, `length_exact`, `length_private` and `lsh_live_rec` on HDFS and **Spark** (64% non-LLM), with 2, 4, 8 and 12 workers. Spark replaces BGL, whose Amdahl bound on our GPU is only about 1.1–1.25×. If Spark doesn't fit in memory (HDFS checkpoint), fall back to BGL and report its bound.
 - **Fallback if GPU time runs short:** only those 4 methods on the large datasets.
 
@@ -206,7 +216,7 @@ Each method changes only partitioning, sharing or reconciliation; everything els
 - [ ] Verify UNLEASH's GA drop (about 0.95 to 0.87 at 32 processes) against its Figure 9 before quoting it. The text gives no exact numbers.
 - [ ] LUNAR's venue: the PDF's page header says ASE '24, while our slides and `GAP_ANALYSIS.md` say FSE 2025. Check the published version.
 - [ ] Redis claim key: grouping-tree leaf signature or MinHash band? Must be decided before Stage 5.
-- [ ] Research headline: consider sharpening it to "break the length-bucket cap while keeping serial-level LLM calls and accuracy". Deferred to report writing.
+- [ ] Research headline wording: the focus is now sharing (§1). Candidate wording: "a shared template store keeps serial-level LLM calls and template consistency when LLM log parsing runs in parallel". Finalize during report writing.
 
 ---
 

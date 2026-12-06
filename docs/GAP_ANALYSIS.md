@@ -5,7 +5,7 @@ CS-895 BDA · Yashl Ammar (539245) · Zarshina Baltistani (498673)
 Sources:
 - **Papers:** LibreLog (ICSE 2025), LUNAR (FSE 2025; the PDF header says ASE '24, still to check), UNLEASH (ICSE 2025), MicLog (AAAI 2026).
 - **Our reproductions:** `~/librelog-repro` and `~/lunar-repro`.
-- **Our diagnostics D1/D2:** the proposal facts pack (`proposal_facts.md`, with its `csv/diagnostics.csv`).
+- **Our diagnostics D1/D2:** all 14 datasets in `results/diagnostics/` (2026-12-06), including a speedup model from LibreLog's Table II. The 5 small datasets were first measured in the proposal facts pack (`proposal_facts.md`).
 
 Section numbers such as "§3.6" refer to the papers.
 
@@ -31,18 +31,39 @@ Section numbers such as "§3.6" refer to the papers.
 ### LUNAR
 - **U1. Speedup capped by the largest length bucket.** Our D2 diagnostic (cap = total logs ÷ largest bucket):
 
-  | Dataset | Cap |
-  |---|---|
-  | Apache | 1.98× |
-  | Proxifier | 2.08× |
-  | Linux | 2.12× |
-  | Zookeeper | 3.21× |
-  | Mac | 7.80× |
+  | Dataset | Largest bucket | Cap |
+  |---|---|---|
+  | Apache | 50.5% | 1.98× |
+  | Proxifier | 48.0% | 2.08× |
+  | Linux | 47.1% | 2.12× |
+  | BGL | 37.4% | 2.67× |
+  | Zookeeper | 31.1% | 3.21× |
+  | Spark | 25.3% | 3.96× |
+  | OpenSSH | 22.2% | 4.50× |
+  | Thunderbird | 21.4% | 4.67× |
+  | HDFS | 19.1% | 5.23× |
+  | Mac | 12.8% | 7.80× |
 
   The paper itself measured 1191.4 s → 532.9 s, which is 2.24× with 8 executors. That is a mean over datasets, using the GPT-3.5 API, which can serve concurrent calls.
   - **This gap is our inference:** LUNAR's paper never attributes its speedup limit to the largest bucket. The D2 caps are what support it.
+  - **With one local GPU, the cap barely binds.** On the large datasets the largest bucket is only 19–25% of logs, and LLM calls run one at a time. Our model from Table II (`results/diagnostics/speedup_model_2026-12-06.csv`) gives:
+    - At most 1.08–1.30× gain from splitting large buckets over length partitioning (HDFS 1.30×, Spark 1.26×, Thunderbird 1.08×), even with A100 timings and no overlap of LLM calls with grouping.
+    - About 1.0× if LLM calls overlap with grouping, because length partitioning already keeps the GPU busy.
+    - The cap would matter again with batched LLM serving, where LLM time shrinks.
 - **U2. Template conflicts if split finer.** §3.6: splitting below length level "can lead to template conflict, i.e., different templates being assigned to the same log". This is why the cap exists.
-- **U3. No sharing across buckets.** Each executor works alone, on one machine.
+- **U3. No sharing across buckets — the gap with the most evidence.** Each executor keeps its own templates. That loses cache hits whenever one template's logs have different token lengths, because a variable can span several tokens. D1, the share of logs whose true template spans more than one length after preprocessing:
+
+  | Dataset | Logs | D1 |
+  |---|---|---|
+  | OpenSSH | 0.64M | **22.0%** |
+  | HPC | 0.43M | **13.6%** |
+  | Thunderbird | 16.6M | **9.5%** |
+  | BGL | 4.6M | 3.6% |
+  | Mac | 0.10M | 2.7% |
+  | Spark | 16.1M | 2.4% |
+  | the other 8 datasets | | 0–1.1% |
+
+  On these datasets, separate caches per length bucket mean repeated LLM calls for the same template, and possibly different templates for the same event (template conflicts). LibreLog's serial memory avoids both, because it matches templates against logs of any length up to the template's own (§III-C).
 - **U4. Depends on GPT-3.5.**
   - With our local Llama-3-8B, Zookeeper PA falls from 85.2 to 36.3.
   - Its prompt's variable examples include benchmark paths such as `/var/www/html/`.
@@ -58,7 +79,11 @@ Section numbers such as "§3.6" refer to the papers.
 - **M2. Needs labelled data;** no public code.
 
 ### Combined gap
-No LLM log parser splits work finer than whole length buckets while keeping its template cache effective and its templates consistent. UNLEASH shows the cost of not doing so: lower GA.
+Every LLM log parser that runs in parallel gives each worker its own template cache. LUNAR does it per length bucket and UNLEASH per chunk; LibreLog and MicLog don't run in parallel at all. No parser shares templates across workers. UNLEASH shows the cost in accuracy (lower GA), and our D1 diagnostic shows where length partitioning pays it: on OpenSSH, HPC and Thunderbird, 9.5–22% of logs belong to templates that span length buckets.
+
+**Focus (decided 2026-12-06):**
+- **Headline:** a shared template store that keeps LLM calls and template consistency at serial level where separate caches lose them.
+- **Speed:** splitting large buckets (LSH plus salting) is kept as a BDA technique and a reported ablation, but on one GPU it is not expected to add much speed (U1).
 
 ---
 
@@ -70,9 +95,9 @@ Step numbers refer to the 13-step pipeline in the proposal deck. Stage numbers r
 |---|---|---|
 | **L1** sequential | Spark runs reading, header extraction, masking, MapReduce word count and length grouping (steps 1–5), then parsing in parallel partitions | Wall-clock on HDFS, Spark and Thunderbird (non-LLM heavy); time per stage |
 | **L2** shared state breaks | Redis template store; lookup order is local cache, then Redis, then LLM (steps 9–10) | LLM calls close to serial LibreLog, and far fewer than separate caches |
-| **U1** length-bucket cap | MinHash/LSH keys plus salting split large buckets while keeping similar lines together (steps 6–8) | Stage 3 (ground truth, no GPU): skew, the new speedup cap, how often a template is split across partitions |
+| **U1** length-bucket cap | MinHash/LSH keys plus salting split large buckets while keeping similar lines together (steps 6–8). Secondary: expected gain is small on one GPU | Stage 3 (no GPU): skew, measured grouping time per bucket, template split rate; `lsh_*` vs `length_*` methods |
 | **U2** template conflicts | Atomic claims in Redis (`SET NX` with a timeout): one worker creates the template, the others wait or recheck. MinHash reconciliation merges near-duplicates (step 11) | Template-conflict counter; GA and FGA against serial |
-| **U3** no sharing | The same Redis store spans all partitions | Same as L2 |
+| **U3** no sharing (**headline**) | The same Redis store spans all partitions | `length_live` vs `length_private` (same partitions, only sharing differs): LLM calls, duplicate calls, template conflicts, GA/FGA. Lead with OpenSSH, HPC and Thunderbird, where D1 is 9.5–22% |
 | **U4** GPT-3.5 dependency | We build on LibreLog, which works with an open 8B model; every configuration uses the same local LLM | Fair comparison: same LLM, evaluator and hardware |
 | **N1** blind chunks | LSH partitioning instead of blind chunks | Naive-hash baseline against LSH, same metrics |
 | **N2** separate caches lose GA | Shared store plus reconciliation | "No sharing" variant (UNLEASH-style) against "Redis sharing": GA and calls |
@@ -88,12 +113,14 @@ Step numbers refer to the 13-step pipeline in the proposal deck. Stage numbers r
    - It is bounded by total time ÷ LLM time: about 1.9–3.6× for HDFS on our GPU.
    - Going past that bound needs batched LLM serving (`PLAN.md` §7).
    - Because LibreLog's grouping tree splits by length first, grouping each length bucket in parallel (`length_exact`) gives exactly serial's groups. That is the baseline LSH+Redis must beat.
-2. **LLM calls can at best match serial LibreLog.** Serial LibreLog already has one global memory. The win is against split work with separate caches and against the length cap, not against serial LibreLog.
+2. **LLM calls can at best match serial LibreLog.** Serial LibreLog already has one global memory. The win is against split work with separate caches (`length_private`, `hash_private`), not against serial LibreLog.
 3. **PA problems are inherited** and affect every configuration equally (reproduction findings):
    - **F1:** the scorer's comma asymmetry.
    - **F2:** constants labelled as variables in the ground truth.
    - **F3:** 4-bit output artefacts.
-4. **Templates rarely span lengths** (D1: 0–3% of logs; Proxifier 1.1% after preprocessing). Length partitioning therefore loses few cache hits: its problem is skew, not cache loss. Don't claim call savings over the LUNAR-style baseline unless the experiments show them.
+4. **The sharing gain depends on the dataset.** Templates span length buckets for 9.5–22% of logs on OpenSSH, HPC and Thunderbird, but for 0–1.1% on 8 of the 14 datasets. On those, sharing can't save much over length partitioning: report it per dataset, not as an average.
+   - D1 counts logs. The number of extra LLM calls depends on how many template-and-length pairs there are; measure it in Stage 3.
+5. **Splitting large buckets adds little speed on one GPU** (U1): at most 1.08–1.30× by our model, and about 1.0× if LLM calls overlap with grouping. This is a model; measure per-bucket grouping time in Stage 3 before reporting it.
 
 ---
 
