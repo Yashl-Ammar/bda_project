@@ -1,0 +1,7 @@
+call,run_id,call_kind,prompt_tokens,output_tokens,queue_wait_s,gen_s,oom
+1,smoke-test,first,179,13,0.0,11.9187,False
+2,latency-test,first,179,13,0.0,1.1356,False
+3,latency-test,first,180,11,0.0,0.8347,False
+4,latency-test,first,152,14,0.0,1.0388,False
+5,latency-test,first,187,13,0.0,0.9326,False
+6,latency-test,first,158,15,0.0,1.0039,False
