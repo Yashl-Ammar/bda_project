@@ -3,6 +3,8 @@
 CS-895 Big Data Analytics · Fall 2026
 Yashl Ammar (539245) · Zarshina Baltistani (498673)
 
+Gaps in the base papers, and which part of this plan addresses each: [`GAP_ANALYSIS.md`](GAP_ANALYSIS.md).
+
 ---
 
 ## 1. Project summary
@@ -32,12 +34,25 @@ LLM log parsers (LibreLog, LUNAR, MicLog, UNLEASH) rely on a template cache to a
 | Topic | Decision |
 |---|---|
 | Main efficiency metric | **LLM-call count** (first calls and retries), because it doesn't depend on hardware |
-| Wall-clock speedup | Also measured, on a **smaller dataset** once the pipeline is complete |
+| Wall-clock speedup | Also measured, on **full HDFS** (11M logs) once the pipeline is complete. Changed 2026-12-06 from "a smaller dataset". Small datasets spend most of their time on the LLM (93% of our Apache run), so no configuration can show a speedup on them. HDFS is large but cheap to parse: 274 s of LLM time out of 1,253 s in the LibreLog paper. A subset is worse, because a smaller sample spends a larger share of its time on the LLM. |
 | Scale | Aim for the **full 50M-log run** (see the estimate in Section 3) |
 | Template sharing | **Redis first**. Fallback: sharing between rounds (broadcast templates after each round) |
 | Fair comparison | Every configuration uses the same LLM (Llama-3-8B-Instruct, 4-bit), the same standard Loghub-2.0 evaluator and the same hardware |
 
 ### Things to watch
+
+- **Where speedup is possible.** One GPU answers one request at a time, so only the non-LLM work (grouping, memory search) can get faster. Its share of runtime varies a lot (LibreLog paper, Table II):
+
+  | Dataset | Logs | LLM time | Non-LLM share of runtime |
+  |---|---|---|---|
+  | HDFS | 11.2M | 274 s | 78% |
+  | Spark | 16.1M | 632 s | 64% |
+  | Thunderbird | 16.6M | 5,344 s | 38% |
+  | BGL | 4.6M | 858 s | 31% |
+  | Apache (ours) | 52K | 49.2 s | 7% |
+
+  The paper's overall "72% LLM time" is an average pulled up by small datasets with heavy LLM use (Mac, Proxifier). Plan wall-clock results around the large datasets.
+- **Running the grouping tree per partition is a change to LibreLog's algorithm.** LibreLog builds one grouping tree incrementally in one process. A tree per partition gives different group boundaries than serial, which can change GA and call counts. Record it in a `DEVIATIONS.md` in this repo (as the reproduction does) and measure its effect against serial. This is the likeliest source of an accuracy drop.
 
 - **LLM server concurrency.** With one GPU, partitions queue at the LLM server. Wall-clock speedup only appears if the server can batch requests from several partitions at once (e.g. vLLM). An RTX 3070 (8 GB) limits this. **Test it early**, because it decides what the wall-clock results can show.
 - **Redis design choices:**
@@ -73,7 +88,7 @@ Based on LibreLog's paper (5.94 h for all of Loghub-2.0 on an A100, of which 4.2
 
 | # | Stage | Output | Pipeline steps |
 |---|---|---|---|
-| 0 | **Setup:** repo structure, local Spark, Redis (Docker), LLM server with a call counter, download Loghub-2.0 | Working environment, README | — |
+| 0 | **Setup:** repo structure, local Spark, Redis (apt system service), LLM server with a call counter, download Loghub-2.0, then run diagnostics D1/D2 on the large datasets (see below) | Working environment, README, D1/D2 for all 14 datasets | — |
 | 1 | **Preprocessing on Spark:** ingest, extract headers with regex, mask, tokenize, MapReduce word count (broadcast to workers), group by length | Parquet of tokenized logs | 1–5 |
 | 2 | **Serial LibreLog baseline:** connect it to the shared LLM server and count first and retry calls | Baseline numbers on small datasets | — |
 | 3 | **Partitioning strategies:** naive hash, length-based (LUNAR-style), MinHash/LSH with salting, repartition and restore line order | Partition-quality report: skew, and how often a template is split across partitions (uses ground truth, no LLM) | 6–8 |
@@ -86,7 +101,13 @@ Based on LibreLog's paper (5.94 h for all of Loghub-2.0 on an A100, of which 4.2
 
 ### Checkpoints
 
-- **End of Stage 3:** if MinHash/LSH doesn't keep templates together better than naive hashing, revise the partitioning before spending GPU time.
+- **After the Stage 0 download:** run D1/D2 on HDFS, Spark, BGL and Thunderbird. Both need only the ground truth, no LLM (script: `~/librelog-repro/scripts/diagnostics.py`).
+  - **D1:** the share of templates (and of their logs) whose logs have more than one token length. It shows how many cache hits length partitioning loses. On the 5 small datasets: 0–3% of logs.
+  - **D2:** the share of logs in the largest length bucket. Speedup cap for length-only partitioning = total logs ÷ largest bucket. On the small datasets: 1.98–3.21×, Mac 7.80×.
+  - **Why:** speedup is only possible on the large datasets, and we don't yet know whether the length cap binds there.
+- **End of Stage 3:** revise the partitioning before spending GPU time unless **both** of these hold:
+  - MinHash/LSH keeps templates together better than naive hashing.
+  - The length-bucket cap (D2) is below the core count on at least one large dataset. Otherwise splitting large buckets has nothing to fix.
 - **End of Stage 5:** if Redis sharing doesn't work on small datasets, switch to sharing between rounds.
 
 ### Order of work
@@ -128,3 +149,17 @@ Based on LibreLog's paper (5.94 h for all of Loghub-2.0 on an A100, of which 4.2
 - [ ] Which stages does each of us own?
 - [ ] Redis: should partitions wait on a pending claim, or continue and recheck?
 - [ ] LLM server: vLLM (batching) or the current setup?
+- [ ] Verify UNLEASH's GA drop (about 0.95 to 0.87 at 32 processes) against its Figure 9 before quoting it. The text gives no exact numbers.
+- [ ] Research headline: consider sharpening it to "break the length-bucket cap while keeping serial-level LLM calls and accuracy". Deferred to report writing.
+
+---
+
+## 7. Optional extensions (after the course)
+
+These could make the work publishable (workshop to second-tier venue). Nothing here is committed; decide after Stage 3.
+
+1. **Empirical study of when splitting breaks templates.** D1/D2 and the Stage 3 partition-quality analysis across all 14 datasets: how often splitting divides a template, how skew limits speedup, which partitioning keeps templates together. Needs no GPU.
+2. **Parser-agnostic sharing layer.** Apply the shared store to UNLEASH: same partitions, shared cache instead of separate ones. Test whether it recovers the GA it loses at 32 processes. The strongest single addition.
+3. **Batched LLM serving.** vLLM with batching across partitions, plus prefix caching (every prompt shares the same system message and example). This is the only route to a large wall-clock speedup. Reported as a separate configuration, because batched outputs can differ slightly.
+
+Ideas checked and set aside are listed in `GAP_ANALYSIS.md` §5.
