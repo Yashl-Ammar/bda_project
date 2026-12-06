@@ -1,0 +1,246 @@
+"""
+Stages 4-5: LibreLog on Spark partitions, with private caches or a shared
+Redis template store.
+
+A method is <partitioner>_<sharing>:
+- partitioner: single (one partition, i.e. serial), hash, length,
+  random_split, lsh (pipeline/partitioning.py)
+- sharing: private (each partition has its own template memory, as in
+  UNLEASH) or live (all partitions share one memory through Redis)
+
+Each Spark partition runs LibreLog's own pipeline on its logs, in LineId
+order, exactly like the serial loop: grouping tree, groups sorted shortest
+first, template memory, LLM with self-reflection. LibreLog's code is
+imported read-only. Changes, all listed in DEVIATIONS.md:
+- D1 the sampling of each group is seeded from the group's content (crc32 of
+  its smallest log), so every method, serial included, draws the same
+  sample for the same group, whichever process parses it;
+- D2 (live only) the template memory is shared through Redis: a template
+  added by one partition is pushed to a Redis list, and every partition
+  pulls new templates before each group;
+- D3 (live only) before parsing a group, a partition claims the group's key
+  (the grouping tree's template for it) with an atomic SET NX. If another
+  partition holds the claim, it waits until that one finishes, pulls the
+  new templates, and then parses, so the group is usually answered from
+  memory instead of by a second LLM call;
+- the bookkeeping file group.csv of LibreLog's evaluator is not written.
+
+Checkpoint and resume: each partition saves its state after every group in
+runs/.../part-NNNN/ (same scheme as pipeline/serial.py) and writes done.json
+when it finishes. Rerunning the same command skips finished partitions and
+continues the others from their last group; finished runs are skipped.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import csv
+import json
+import os
+import pickle
+import random
+import time
+import zlib
+from pathlib import Path
+
+PARTITIONERS = ("single", "hash", "length", "random_split", "lsh")
+SHARING = ("private", "live")
+
+
+def parse_method(method: str):
+    for p in PARTITIONERS:
+        if method.startswith(p + "_") and method[len(p) + 1:] in SHARING:
+            return p, method[len(p) + 1:]
+    raise ValueError(f"unknown method {method!r}")
+
+
+def group_seed(base: int, logs) -> int:
+    return (base * 1_000_003 + zlib.crc32(min(logs).encode("utf-8"))) & 0xFFFFFFFF
+
+
+# --------------------------------------------------------------------------
+# Worker side (runs inside a Spark Python worker)
+# --------------------------------------------------------------------------
+
+def _shared_manager_class(ev, store, owner: str):
+    Base = ev.regex_manager.RegexTemplateManager
+    lkey = store.key("templates", "list")
+
+    class SharedTemplateManager(Base):
+        """LibreLog's template memory, mirrored to a Redis list."""
+
+        def __init__(self):
+            super().__init__()
+            self.cursor = 0
+            self.syncing = False
+            self.published = 0
+            self.pulled = 0
+
+        def add_regex_template(self, regex_template, log=False):
+            before = len(self.regex_template_set)
+            out = super().add_regex_template(regex_template, log)
+            if not self.syncing and len(self.regex_template_set) > before:
+                store.r.rpush(lkey, json.dumps([regex_template, log, owner]))
+                self.published += 1
+            return out
+
+        def sync(self):
+            items = store.r.lrange(lkey, self.cursor, -1)
+            self.cursor += len(items)
+            self.syncing = True
+            try:
+                for it in items:
+                    regex, log, who = json.loads(it)
+                    if who == owner:
+                        continue
+                    before = len(self.regex_template_set)
+                    super().add_regex_template(regex, log)
+                    self.pulled += len(self.regex_template_set) - before
+            finally:
+                self.syncing = False
+    return SharedTemplateManager
+
+
+def _parse_partition(idx: int, contents: list, truth: dict, conf: dict, pdir: Path) -> dict:
+    from pipeline.librelog_bridge import OraclePipeline, ServerPipeline, import_librelog
+    ev = import_librelog()
+    live = conf["sharing"] == "live"
+    owner = f"p{idx}"
+    store = None
+    if live:
+        from pipeline.store import RunStore
+        store = RunStore(conf["cfg"], conf["run_id"])
+
+    t0 = time.time()
+    setting = ev.benchmark_settings[conf["system"]]
+    tree = ev.grouping.LogParser(rex=setting["regex"], depth=setting["depth"], st=setting["st"])
+    grouped = tree.parse(list(contents))
+    groups_dict = ev.sort_dict_by_content_length(ev.group_logs_using_parser(grouped))
+    t_group = time.time() - t0
+
+    if conf["oracle"]:
+        pipe = OraclePipeline(truth, conf["model_path"])
+    else:
+        from llm_server.client import LLMClient
+        client = LLMClient(url=conf["cfg"]["llm"]["url"], run_id=conf["run_id"], client_id=owner,
+                           timeout=conf["cfg"]["llm"]["timeout_s"], connect_retries=11)
+        pipe = ServerPipeline(client, conf["model_path"])
+    mgr = _shared_manager_class(ev, store, owner)() if live else ev.regex_manager.RegexTemplateManager()
+    parser = ev.llama_parser.LogParser(
+        pipeline=pipe, model=conf["model_path"], regex_manager1=mgr,
+        regex_sample=conf["k"], similarity="jaccard", do_self_reflection="True")
+    pipe.parser = parser
+
+    result_csv = pdir / f"{conf['k']}.csv"
+    ckpt = pdir / "checkpoint.pkl"
+    st = {"done": [], "claims_won": 0, "claims_waited": 0, "claim_wait_s": 0.0,
+          "loop_s": 0.0, "grouping_s": t_group, "resumes": 0}
+    mgr_fields = ("regex_templates", "regex_template_set", "total_time",
+                  "cursor", "published", "pulled")
+    if ckpt.exists():
+        with open(ckpt, "rb") as f:
+            saved = pickle.load(f)
+        st = saved["st"]
+        st["resumes"] += 1
+        for k, v in saved["parser"].items():
+            setattr(parser, k, v)
+        for k, v in saved["mgr"].items():
+            setattr(mgr, k, v)
+        with open(result_csv, "r+b") as f:
+            f.truncate(saved["csv_size"])
+    if hasattr(pipe, "_seen"):
+        pipe._seen = (parser.stats["llm_calls_first"], parser.stats["llm_calls_retry"])
+    done = set(st["done"])
+    ttl = conf["cfg"]["redis"]["claim_ttl_s"]
+
+    t_loop = time.time()
+    for eid, group in groups_dict.items():
+        if eid in done:
+            continue
+        logs = ev.get_logs_from_group(group)
+        random.seed(group_seed(conf["seed"], logs))            # D1
+        parser.current_group = eid
+        won = False
+        if live:
+            mgr.sync()                                         # D2
+            ckey = store.key("claim", zlib.crc32(group[0]["EventTemplate"].encode()).__str__()
+                             + ":" + str(len(logs[0].split())))
+            won = bool(store.r.set(ckey, owner, nx=True, ex=ttl))  # D3
+            if won:
+                st["claims_won"] += 1
+            else:
+                st["claims_waited"] += 1
+                w0 = time.time()
+                while time.time() - w0 < ttl:
+                    v = store.r.get(ckey)
+                    if v is None or v == "done":
+                        break
+                    time.sleep(0.05)
+                st["claim_wait_s"] += time.time() - w0
+                mgr.sync()
+        res = parser.parse(group, logs)
+        if won:
+            store.r.set(ckey, "done")
+        ev.res_list_to_file(res, str(pdir), regex_sample=conf["k"])
+
+        done.add(eid)
+        st["done"].append(eid)
+        st["loop_s"] += time.time() - t_loop
+        t_loop = time.time()
+        tmp = ckpt.with_suffix(".tmp")
+        with open(tmp, "wb") as f:
+            pickle.dump({
+                "st": st,
+                "parser": {k: v for k, v in parser.__dict__.items()
+                           if k not in ("pipeline", "regex_manager1")},
+                "mgr": {k: getattr(mgr, k) for k in mgr_fields if hasattr(mgr, k)},
+                "csv_size": result_csv.stat().st_size,
+            }, f)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, ckpt)
+
+    stats = {
+        "part": idx, "logs": len(contents), "groups": len(groups_dict),
+        "llm_calls_first": parser.stats["llm_calls_first"],
+        "llm_calls_retry": parser.stats["llm_calls_retry"],
+        "oom_fallbacks": len(parser.stats["oom_fallbacks"]),
+        "templates_in_memory": len(mgr.regex_templates),
+        "templates_published": getattr(mgr, "published", 0),
+        "templates_pulled": getattr(mgr, "pulled", 0),
+        "claims_won": st["claims_won"], "claims_waited": st["claims_waited"],
+        "claim_wait_s": round(st["claim_wait_s"], 2),
+        "grouping_s": round(st["grouping_s"], 2), "loop_s": round(st["loop_s"], 2),
+        "llm_parsing_s": round(parser.total_time - mgr.total_time, 2),
+        "memory_search_s": round(mgr.total_time, 2),
+        "oracle_misses": getattr(pipe, "misses", 0),
+        "resumes": st["resumes"],
+    }
+    if not result_csv.exists():           # every group was empty
+        result_csv.write_text("Content,EventId,RegexTemplate\n")
+    return stats
+
+
+def run_partition(idx: int, it, conf: dict):
+    """Spark mapPartitionsWithIndex body: yields (LineId, part, regex)."""
+    rows = sorted((v for _, v in it), key=lambda r: r[0])   # LineId order, as in serial
+    if not rows:
+        return
+    pdir = Path(conf["out_dir"]) / f"part-{idx:04d}"
+    pdir.mkdir(parents=True, exist_ok=True)
+    done_file = pdir / "done.json"
+    if not done_file.exists():
+        contents = [r[1] for r in rows]
+        truth = {r[1]: r[2] for r in rows} if conf["oracle"] else {}
+        with open(pdir / "parser.log", "a") as logf, contextlib.redirect_stdout(logf):
+            stats = _parse_partition(idx, contents, truth, conf, pdir)
+        done_file.write_text(json.dumps(stats, indent=1))
+    regex_of = {}
+    with open(pdir / f"{conf['k']}.csv", newline="", encoding="utf-8") as f:
+        r = csv.reader(f)
+        next(r, None)
+        for row in r:
+            if len(row) >= 3:
+                regex_of[row[0]] = row[2]
+    for line_id, content, _ in rows:
+        yield (int(line_id), idx, regex_of.get(content, ""))

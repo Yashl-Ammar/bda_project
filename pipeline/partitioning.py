@@ -53,15 +53,18 @@ def params(cfg: dict) -> dict:
     }
 
 
-def load_logs(spark: SparkSession, cfg: dict, system: str, with_truth: bool = True) -> DataFrame:
-    """LineId, length, tokens (+ EventId from the ground truth)."""
+def load_logs(spark: SparkSession, cfg: dict, system: str, with_truth: bool = True,
+              content: bool = False) -> DataFrame:
+    """LineId, length, tokens, h (+ Content) (+ EventId, EventTemplate from the ground truth)."""
     base = cfg["paths"]["preprocessed"] / system
-    df = spark.read.parquet(str(base / "logs")).select("LineId", "length", "tokens")
+    cols = ["LineId", "length", "tokens"] + (["Content"] if content else [])
+    df = spark.read.parquet(str(base / "logs")).select(*cols)
     df = df.withColumn("h", F.xxhash64("LineId"))
     if with_truth:
         gt = (spark.read.option("header", True).option("escape", '"')
               .csv(str(dataset_files(cfg, system)["structured"]))
-              .select(F.col("LineId").cast("long").alias("LineId"), "EventId"))
+              .select(F.col("LineId").cast("long").alias("LineId"), "EventId",
+                      *(["EventTemplate"] if content else [])))
         df = df.join(gt, "LineId", "left")
     return df
 

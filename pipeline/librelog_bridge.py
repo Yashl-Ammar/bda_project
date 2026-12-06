@@ -73,3 +73,34 @@ class ServerPipeline:
         except LLMServerOOM as e:
             raise torch.cuda.OutOfMemoryError(str(e)) from e
         return [{"generated_text": prompt + text}]
+
+
+class OraclePipeline:
+    """Stand-in LLM that answers instantly with the ground-truth template.
+
+    Used to test the parallel machinery without the GPU, and to count LLM
+    calls under a perfect model. It reads the sampled logs from LibreLog's
+    own prompt ("Log list: [...]", commas already removed by LibreLog) and
+    answers in the format the real model uses: the template between
+    backticks, variables as <*>.
+    """
+
+    def __init__(self, truth: dict, model_path: str = DEFAULT_MODEL):
+        from transformers import AutoTokenizer
+        self.tokenizer = AutoTokenizer.from_pretrained(model_path)
+        self.truth = {c.replace(",", ""): t for c, t in truth.items()}  # log -> template
+        self.parser = None
+        self.calls = 0
+        self.misses = 0
+
+    def __call__(self, prompt, **_):
+        import ast
+        i = prompt.rfind("Log list: ")
+        j = prompt.find("<|eot_id|>", i)
+        logs = ast.literal_eval(prompt[i + len("Log list: "):j])
+        self.calls += 1
+        template = next((self.truth[l] for l in logs if l in self.truth), None)
+        if template is None:
+            self.misses += 1
+            template = logs[0]
+        return [{"generated_text": prompt + "`" + template + "`"}]
