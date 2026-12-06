@@ -119,26 +119,52 @@ Based on LibreLog's paper (5.94 h for all of Loghub-2.0 on an A100, of which 4.2
 
 ## 5. Experiment matrix
 
-**Baselines**
-- Serial LibreLog
-- Naive hash partitioning (separate caches)
-- LUNAR-style length partitioning
+Each method changes only partitioning, sharing or reconciliation; everything else is fixed in one config file. Matrix adapted from Zarshina's guideline (2026-12-02).
 
-**Our variants**
-- No sharing
-- Sharing between rounds
-- Live Redis sharing
-- Each with and without LSH, and with and without reconciliation
+| Method | Partitioning | Sharing | Reconcile | What it tests |
+|---|---|---|---|---|
+| `serial` | 1 partition | none | no | Accuracy reference (original LibreLog) |
+| `hash_private` | hash of line ID | separate caches | no | Cost of blind splitting (UNLEASH-style) |
+| `length_private` | whole length bucket | separate caches | no | LUNAR-style baseline and its speedup cap |
+| `hash_live` | hash | live Redis | no | Does sharing alone fix duplicate calls? |
+| `lsh_private` | LSH + salting | separate caches | no | Does LSH alone keep similar lines together? |
+| `lsh_rounds` | LSH + salting | between rounds | no | Cheaper sharing variant |
+| `lsh_live` | LSH + salting | live Redis + claims | no | Live sharing |
+| `lsh_live_rec` | LSH + salting | live Redis + claims | yes | Full design |
+
+**Runs**
+- **Accuracy:** all 8 methods on the 5 small datasets.
+- **Scaling:** `serial`, `length_private` and `lsh_live_rec` on HDFS and BGL, with 2, 4, 8 and 12 workers.
+- **Fallback if GPU time runs short:** only those 3 methods on the large datasets.
 
 **Metrics**
-- Accuracy: GA, PA, FGA, FTA (standard evaluator)
-- LLM calls: first calls and retries
-- Template conflicts
-- Wall-clock speedup
+- **Accuracy:** GA, PA, FGA, FTA (standard evaluator).
+- **Efficiency (headline, hardware-independent):**
+  - LLM calls, first and retry.
+  - Duplicate LLM calls: the same template requested more than once.
+  - Cache-hit lines: local cache and Redis.
+- **Consistency:** template conflicts, meaning true events that received more than one template, and how many of those span workers.
+- **Time:**
+  - per-stage seconds, slowest partition, speedup over `serial`.
+  - `balance_cap`: total lines ÷ the busiest worker's lines.
+  - `claim_deferred`: how often a worker waited on a claim.
+
+**Fairness rules**
+- Same model, 4-bit, greedy decoding, seed 42, and LibreLog's prompt and parameters from the reproduction.
+- Same header formats, masking and post-processing for every method.
+- Tune `salt_factor`, `lsh_num_perm` and `jaccard_threshold` on Apache only, then freeze them for all datasets.
+- Timing runs: repeat 3 times and report the median.
+- Fresh Redis namespace per run.
+- Record the commit hash that produced each result.
+
+**Validation checks**
+- **Alignment check:** Spark's header extraction must reproduce Loghub's own line numbering (content match = 1.0). Otherwise evaluation is silently misaligned.
+- **Serial baseline on Spark matches the reproduction:** Zookeeper GA about 99.3 with 76 templates, Apache GA 100.0 with 29 templates. Record any gap and its cause.
 
 **Setup**
-- Single-node Spark (12 cores)
-- One shared LLM server: Llama-3-8B-Instruct, 4-bit, RTX 3070
+- Single-node Spark (12 cores).
+- One shared LLM server: Llama-3-8B-Instruct, 4-bit, RTX 3070.
+- Optional extra BDA technique: a Hadoop Streaming word count that must give the same token counts as the Spark version.
 
 ---
 
@@ -146,7 +172,7 @@ Based on LibreLog's paper (5.94 h for all of Loghub-2.0 on an A100, of which 4.2
 
 - [ ] Project deadline, to turn the stages into a schedule
 - [ ] Is the RTX 3070 the only GPU available?
-- [ ] Which stages does each of us own?
+- [ ] Which stages does each of us own? Suggested in Zarshina's guideline: Yashl owns the parser side (steps 9–11 and the LLM server), and Zarshina owns the Spark side (steps 1–8, MapReduce, evaluation). Not yet agreed.
 - [ ] Redis: should partitions wait on a pending claim, or continue and recheck?
 - [ ] LLM server: vLLM (batching) or the current setup?
 - [ ] Verify UNLEASH's GA drop (about 0.95 to 0.87 at 32 processes) against its Figure 9 before quoting it. The text gives no exact numbers.
