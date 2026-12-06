@@ -45,6 +45,7 @@ Tested on WSL2 Ubuntu with 12 cores, 12 GB RAM and an RTX 3070 (8 GB).
 | `make llm-test` | Send one LibreLog prompt to the server |
 | `make llm-stats` | Show LLM-call counts per run |
 | `make smoke` | End-to-end check: Spark reads Apache, Redis stores keys and claims, the server parses one line |
+| `make preprocess` | Stage 1: Spark preprocessing of all 14 datasets into `data/preprocessed/` (Parquet, about 22 min) |
 | `python scripts/diagnostics_d1d2.py` | D1/D2 length diagnostics on all 14 datasets (ground truth only, about 2 min) |
 
 Without `make`, run the command shown for each target in the `Makefile`.
@@ -52,4 +53,5 @@ Without `make`, run the command shown for each target in the `Makefile`.
 ## Status
 
 - **Stage 0 (setup):** done. Environment, LLM server, all 14 datasets, D1/D2 diagnostics and the smoke test.
-- **Next:** Stage 1, preprocessing on Spark.
+- **Stage 1 (preprocessing on Spark):** done. `make preprocess` writes Parquet for all 14 datasets in about 22 minutes, validated against Loghub's ground truth (`results/preprocess/`).
+- **Next:** Stage 2, the serial LibreLog baseline.
