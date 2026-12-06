@@ -1,7 +1,7 @@
 # Short commands for the project. Run `make <target>` from ~/bda_project
 # with the venv active (source .venv/bin/activate).
 .RECIPEPREFIX = >
-.PHONY: help llm-server llm-test llm-stats data smoke preprocess
+.PHONY: help llm-server llm-test llm-stats data smoke preprocess serial-small
 
 help:
 > @echo "make llm-server   start the shared LLM server (leave it running in its own terminal)"
@@ -10,6 +10,7 @@ help:
 > @echo "make data         download Loghub-2.0 into data/loghub2 (links the 5 datasets we already have)"
 > @echo "make smoke        end-to-end check: Spark reads Apache, Redis stores keys, the LLM server parses one line"
 > @echo "make preprocess   Stage 1: Spark preprocessing of all 14 datasets into data/preprocessed (Parquet)"
+> @echo "make serial-small Stage 2: serial LibreLog on the 5 small datasets (rerun to resume after a stop)"
 
 llm-server:
 > uvicorn llm_server.server:app --host 127.0.0.1 --port 8000 --workers 1
@@ -28,3 +29,6 @@ smoke:
 
 preprocess:
 > python scripts/preprocess.py
+
+serial-small:
+> python scripts/run_serial.py Apache Zookeeper Linux Proxifier Mac
