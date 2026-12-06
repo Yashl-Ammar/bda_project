@@ -12,8 +12,8 @@ Gaps in the base papers, and which part of this plan addresses each: [`GAP_ANALY
 LLM log parsers (LibreLog, LUNAR, MicLog, UNLEASH) rely on a template cache to avoid expensive LLM calls. That cache breaks when the work is split across workers:
 
 - **LibreLog** is fully sequential, with one global template memory.
-- **LUNAR** parallelizes only by whole length buckets, so the largest bucket caps speedup at about 2–3×.
-- **UNLEASH** splits work with a separate cache per process, and grouping accuracy (GA) drops from about 0.95 to 0.87 at 32 processes.
+- **LUNAR** parallelizes only by whole length buckets, so the largest bucket caps speedup at about 2–3×. This cap is our inference from the D2 diagnostic; LUNAR's paper doesn't name it.
+- **UNLEASH** splits work with a separate cache per process (deliberately, "to avoid conflicts"). Grouping accuracy (GA) drops from about 0.95 to 0.87 at 32 processes; these numbers are read from its Fig. 9 and not yet verified.
 
 **Research question:** How can LLM log parsing be parallelized without losing cache effectiveness or template consistency?
 
@@ -52,18 +52,26 @@ LLM log parsers (LibreLog, LUNAR, MicLog, UNLEASH) rely on a template cache to a
   | Apache (ours) | 52K | 49.2 s | 7% |
 
   The paper's overall "72% LLM time" is an average pulled up by small datasets with heavy LLM use (Mac, Proxifier). Plan wall-clock results around the large datasets.
-- **Running the grouping tree per partition is a change to LibreLog's algorithm.** LibreLog builds one grouping tree incrementally in one process. A tree per partition gives different group boundaries than serial, which can change GA and call counts. Record it in a `DEVIATIONS.md` in this repo (as the reproduction does) and measure its effect against serial. This is the likeliest source of an accuracy drop.
-
-- **LLM server concurrency.** With one GPU, partitions queue at the LLM server. Wall-clock speedup only appears if the server can batch requests from several partitions at once (e.g. vLLM). An RTX 3070 (8 GB) limits this. **Test it early**, because it decides what the wall-clock results can show.
+- **Speedup bound (Amdahl).** Even with perfect parallelism of the non-LLM work, speedup ≤ total serial time ÷ LLM time. On the A100 that is 4.6× for HDFS. With our GPU 1.8–3.9× slower, it is about 1.9–3.6× for HDFS but only about 1.1–1.25× for BGL. Batching LLM requests (vLLM, §7) is the only way past this bound. Per-call cost also varies about 10×: about 1 s for short prompts, about 11 s on Proxifier (1,781.6 s for 157 calls).
+- **LibreLog's grouping tree splits by length first** (`grouping.py:51-55`), and the whole grouping pass runs before any LLM call (`evaluator.py:456-458`).
+  - So grouping each length bucket separately gives **exactly** the serial groups. This is the `length_exact` method in §5.
+  - Hash or LSH splitting *within* a length bucket does change group boundaries. This changes LibreLog's algorithm: record it in a `DEVIATIONS.md` in this repo (as the reproduction does) and measure its effect against serial. It is the likeliest source of an accuracy drop.
+  - Splitting along the tree's own path (length, then the first tokens) would barely change the groups. It is a cheap alternative to LSH; only overflow at the tree's `maxChild` limit depends on order.
+- **Reproducibility.** `adaptive_random_sampling` uses Python's global random generator, so partitions would draw different samples than serial, and Redis races decide which partition calls first.
+  - Fix: seed the sampling of each group from a hash of its key, in every method including `serial`. Record this as a deviation.
+  - Repeat accuracy and call counts 3 times for the live-sharing methods, not only the timing runs.
+- **Memory.** LibreLog holds all logs as a list, a pandas DataFrame and one dict per log (`evaluator.py:456-458`). On 16M-line datasets with 12 GB RAM, serial LibreLog itself may run out of memory, and serial is the reference. See the HDFS checkpoint in §4.
+- **IDs across partitions.** `new_event` is a per-parser counter, and memory hits get EventId `"0"` (`llama_parser.py:615`). Template and event IDs need one global namespace (e.g. Redis `INCR`).
 - **Redis design choices:**
+  - **Claim key — must be defined before Stage 5.** A template doesn't exist until the LLM answers, so workers have to claim something that exists beforehand. Candidates: the grouping-tree leaf signature (length + first tokens), or a MinHash band. If one group is split across partitions and the halves share no key, only a Redis lookup *after* the first call finishes can stop the second call. Measure how often claims actually match (`claim_hit`).
   - Atomic claim (e.g. `SET key NX` with a timeout) so a crashed claimer doesn't block the other partitions.
-  - What other partitions do while a claim is pending: **wait** (simpler) or **continue and recheck** (faster).
+  - What other partitions do while a claim is pending: **wait** (simpler, but serializes workers on an already serial GPU) or **continue and recheck** (faster).
 
 ---
 
 ## 3. Estimated time for the full 50M run
 
-Based on LibreLog's paper (5.94 h for all of Loghub-2.0 on an A100, of which 4.28 h was LLM calls, roughly 15,000 calls) and our reproduction, which ran 1.8–3.9× slower on the RTX 3070.
+Based on LibreLog's paper (5.94 h for all of Loghub-2.0 on an A100, of which 4.28 h was LLM calls; the paper doesn't report call counts) and our reproduction, which ran 1.8–3.9× slower on the RTX 3070.
 
 | Run | Estimate |
 |---|---|
@@ -73,12 +81,13 @@ Based on LibreLog's paper (5.94 h for all of Loghub-2.0 on an A100, of which 4.2
 
 **Caveats:**
 
-- The 1.8–3.9× slowdown was measured on small datasets. The first full dataset run will give the real figure.
-- The full matrix (3 baselines plus about 6 variants) at 50M could take **one to two weeks of GPU time**.
+- The 1.8–3.9× slowdown was measured on small, GPU-bound datasets. The large datasets are mostly CPU-bound (grouping, memory search), so it may not carry over. The serial HDFS run (§4 checkpoint) gives the first real figure.
+- The full matrix at 50M could take **one to two weeks of GPU time**.
+- `hash_private` could take more than 100 h at 50M, because every partition rediscovers the same templates. Estimate its cost from a sample instead of running it in full.
 
 **Suggested approach:**
 
-- **Full 50M runs:** serial LibreLog, LUNAR-style length partitioning, naive hash partitioning, and the best Redis variant.
+- **Full 50M runs:** serial LibreLog, `length_exact`, `length_private`, and the best Redis variant.
 - **Ablations on a subset:** with and without LSH, with and without reconciliation, sharing between rounds.
 - Extend the ablations to 50M if time allows.
 
@@ -90,7 +99,7 @@ Based on LibreLog's paper (5.94 h for all of Loghub-2.0 on an A100, of which 4.2
 |---|---|---|---|
 | 0 | **Setup:** repo structure, local Spark, Redis (apt system service), LLM server with a call counter, download Loghub-2.0, then run diagnostics D1/D2 on the large datasets (see below) | Working environment, README, D1/D2 for all 14 datasets | — |
 | 1 | **Preprocessing on Spark:** ingest, extract headers with regex, mask, tokenize, MapReduce word count (broadcast to workers), group by length | Parquet of tokenized logs | 1–5 |
-| 2 | **Serial LibreLog baseline:** connect it to the shared LLM server and count first and retry calls | Baseline numbers on small datasets | — |
+| 2 | **Serial LibreLog baseline:** connect it to the shared LLM server and count first and retry calls; then run serial on full HDFS with peak memory recorded | Baseline numbers on small datasets and HDFS | — |
 | 3 | **Partitioning strategies:** naive hash, length-based (LUNAR-style), MinHash/LSH with salting, repartition and restore line order | Partition-quality report: skew, and how often a template is split across partitions (uses ground truth, no LLM) | 6–8 |
 | 4 | **Parallel parsing without sharing:** separate cache per partition (UNLEASH-style) | "Cost of splitting" numbers | — |
 | 5 | **Redis shared store:** local cache, then Redis, then LLM, with atomic claims; optional warm-up from a small sample | Core contribution | 9–10 |
@@ -105,9 +114,14 @@ Based on LibreLog's paper (5.94 h for all of Loghub-2.0 on an A100, of which 4.2
   - **D1:** the share of templates (and of their logs) whose logs have more than one token length. It shows how many cache hits length partitioning loses. On the 5 small datasets: 0–3% of logs.
   - **D2:** the share of logs in the largest length bucket. Speedup cap for length-only partitioning = total logs ÷ largest bucket. On the small datasets: 1.98–3.21×, Mac 7.80×.
   - **Why:** speedup is only possible on the large datasets, and we don't yet know whether the length cap binds there.
+- **End of Stage 2 (serial on full HDFS):** the first large-data run. Record time per stage, LLM calls and peak memory (RSS).
+  - If serial runs out of memory or thrashes swap at 11M lines, fix memory before planning the 16M-line datasets.
+  - Use its real slowdown against the paper to redo the §3 estimates.
 - **End of Stage 3:** revise the partitioning before spending GPU time unless **both** of these hold:
-  - MinHash/LSH keeps templates together better than naive hashing.
-  - The length-bucket cap (D2) is below the core count on at least one large dataset. Otherwise splitting large buckets has nothing to fix.
+  - MinHash/LSH keeps templates together better than naive hashing and better than a random split of the same buckets.
+  - On at least one large dataset, the length-bucket cap is **below the Amdahl bound** (total time ÷ LLM time, §2). Otherwise `length_exact` already reaches the bound and LSH adds nothing.
+  - Estimate the cap from per-bucket **grouping time**, not line counts. Grouping cost depends on how many clusters a bucket has, not only on its size.
+- **Before Stage 5:** the claim key is defined (§2, Redis design choices).
 - **End of Stage 5:** if Redis sharing doesn't work on small datasets, switch to sharing between rounds.
 
 ### Order of work
@@ -119,23 +133,26 @@ Based on LibreLog's paper (5.94 h for all of Loghub-2.0 on an A100, of which 4.2
 
 ## 5. Experiment matrix
 
-Each method changes only partitioning, sharing or reconciliation; everything else is fixed in one config file. Matrix adapted from Zarshina's guideline (2026-12-02).
+Each method changes only partitioning, sharing or reconciliation; everything else is fixed in one config file. Matrix adapted from Zarshina's guideline (2026-12-02), plus three methods from the independent review (2026-12-06).
 
 | Method | Partitioning | Sharing | Reconcile | What it tests |
 |---|---|---|---|---|
 | `serial` | 1 partition | none | no | Accuracy reference (original LibreLog) |
+| `length_exact` | whole length bucket, grouping only | one global LLM loop over all groups | no | **The baseline to beat:** exactly serial's groups, calls and accuracy, with grouping in parallel |
 | `hash_private` | hash of line ID | separate caches | no | Cost of blind splitting (UNLEASH-style) |
 | `length_private` | whole length bucket | separate caches | no | LUNAR-style baseline and its speedup cap |
 | `hash_live` | hash | live Redis | no | Does sharing alone fix duplicate calls? |
+| `random_split_live` | length buckets, large ones split at random (salting without LSH) | live Redis + claims | no | What LSH adds over plain salting |
 | `lsh_private` | LSH + salting | separate caches | no | Does LSH alone keep similar lines together? |
 | `lsh_rounds` | LSH + salting | between rounds | no | Cheaper sharing variant |
 | `lsh_live` | LSH + salting | live Redis + claims | no | Live sharing |
 | `lsh_live_rec` | LSH + salting | live Redis + claims | yes | Full design |
+| `serial_rec` | 1 partition | none | yes | Control: what reconciliation alone does to serial output |
 
 **Runs**
-- **Accuracy:** all 8 methods on the 5 small datasets.
-- **Scaling:** `serial`, `length_private` and `lsh_live_rec` on HDFS and BGL, with 2, 4, 8 and 12 workers.
-- **Fallback if GPU time runs short:** only those 3 methods on the large datasets.
+- **Accuracy:** all methods on the 5 small datasets. LSH variants also on HDFS, because the small datasets have buckets too small to test splitting.
+- **Scaling:** `serial`, `length_exact`, `length_private` and `lsh_live_rec` on HDFS and **Spark** (64% non-LLM), with 2, 4, 8 and 12 workers. Spark replaces BGL, whose Amdahl bound on our GPU is only about 1.1–1.25×. If Spark doesn't fit in memory (HDFS checkpoint), fall back to BGL and report its bound.
+- **Fallback if GPU time runs short:** only those 4 methods on the large datasets.
 
 **Metrics**
 - **Accuracy:** GA, PA, FGA, FTA (standard evaluator).
@@ -143,17 +160,28 @@ Each method changes only partitioning, sharing or reconciliation; everything els
   - LLM calls, first and retry.
   - Duplicate LLM calls: the same template requested more than once.
   - Cache-hit lines: local cache and Redis.
-- **Consistency:** template conflicts, meaning true events that received more than one template, and how many of those span workers.
+  - LLM tokens, prompt and output. Call cost varies about 10×, so tokens are the fairer cost measure. The server already logs them.
+  - `claim_hit`: the share of LLM-bound groups whose claim key matched an existing claim.
+- **Consistency:**
+  - Template conflicts, meaning true events that received more than one template, and how many of those span workers.
+  - Template count vs ground truth.
+  - Reconciliation merge precision: wrong merges (different true events merged) and missed merges, checked against ground truth.
+- **Partition quality (Stage 3, no LLM):** template split rate (share of true templates whose logs land in more than one partition) and skew.
 - **Time:**
   - per-stage seconds, slowest partition, speedup over `serial`.
+  - Predicted speedup bound (Amdahl, §2) next to the measured speedup, for each dataset.
   - `balance_cap`: total lines ÷ the busiest worker's lines.
   - `claim_deferred`: how often a worker waited on a claim.
+  - GPU busy share (total generation time ÷ wall-clock) and mean queue wait per call. Both come from the server's call log.
+  - Redis round-trips and their latency.
+- **Resources:** peak memory (RSS) per stage, for the Spark driver and executors.
 
 **Fairness rules**
-- Same model, 4-bit, greedy decoding, seed 42, and LibreLog's prompt and parameters from the reproduction.
+- Same model, 4-bit, greedy decoding, and LibreLog's prompt and parameters from the reproduction.
+- Sampling seeded per group from a hash of the group key, in every method including `serial` (§2, Reproducibility).
 - Same header formats, masking and post-processing for every method.
-- Tune `salt_factor`, `lsh_num_perm` and `jaccard_threshold` on Apache only, then freeze them for all datasets.
-- Timing runs: repeat 3 times and report the median.
+- Tune `salt_factor`, `lsh_num_perm` and `jaccard_threshold` with the Stage 3 metrics (no LLM) on a sample of a large dataset, then freeze them for all datasets. Not on Apache: it has only 29 templates and is part of the reported results.
+- Timing runs: repeat 3 times and report the median. Live-sharing methods: also repeat accuracy and call counts 3 times, because Redis races vary between runs.
 - Fresh Redis namespace per run.
 - Record the commit hash that produced each result.
 
@@ -176,6 +204,8 @@ Each method changes only partitioning, sharing or reconciliation; everything els
 - [ ] Redis: should partitions wait on a pending claim, or continue and recheck?
 - [ ] LLM server: vLLM (batching) or the current setup?
 - [ ] Verify UNLEASH's GA drop (about 0.95 to 0.87 at 32 processes) against its Figure 9 before quoting it. The text gives no exact numbers.
+- [ ] LUNAR's venue: the PDF's page header says ASE '24, while our slides and `GAP_ANALYSIS.md` say FSE 2025. Check the published version.
+- [ ] Redis claim key: grouping-tree leaf signature or MinHash band? Must be decided before Stage 5.
 - [ ] Research headline: consider sharpening it to "break the length-bucket cap while keeping serial-level LLM calls and accuracy". Deferred to report writing.
 
 ---
@@ -186,6 +216,6 @@ These could make the work publishable (workshop to second-tier venue). Nothing h
 
 1. **Empirical study of when splitting breaks templates.** D1/D2 and the Stage 3 partition-quality analysis across all 14 datasets: how often splitting divides a template, how skew limits speedup, which partitioning keeps templates together. Needs no GPU.
 2. **Parser-agnostic sharing layer.** Apply the shared store to UNLEASH: same partitions, shared cache instead of separate ones. Test whether it recovers the GA it loses at 32 processes. The strongest single addition.
-3. **Batched LLM serving.** vLLM with batching across partitions, plus prefix caching (every prompt shares the same system message and example). This is the only route to a large wall-clock speedup. Reported as a separate configuration, because batched outputs can differ slightly.
+3. **Batched LLM serving.** vLLM with batching across partitions, plus prefix caching (every prompt shares the same system message and example). This is the only route past the Amdahl bound in §2. Reported as a separate configuration, because batched outputs can differ slightly.
 
 Ideas checked and set aside are listed in `GAP_ANALYSIS.md` §5.

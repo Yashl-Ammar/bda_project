@@ -3,7 +3,7 @@
 CS-895 BDA · Yashl Ammar (539245) · Zarshina Baltistani (498673)
 
 Sources:
-- **Papers:** LibreLog (ICSE 2025), LUNAR (FSE 2025), UNLEASH (ICSE 2025), MicLog (AAAI 2026).
+- **Papers:** LibreLog (ICSE 2025), LUNAR (FSE 2025; the PDF header says ASE '24, still to check), UNLEASH (ICSE 2025), MicLog (AAAI 2026).
 - **Our reproductions:** `~/librelog-repro` and `~/lunar-repro`.
 - **Our diagnostics D1/D2:** the proposal facts pack (`proposal_facts.md`, with its `csv/diagnostics.csv`).
 
@@ -39,7 +39,8 @@ Section numbers such as "§3.6" refer to the papers.
   | Zookeeper | 3.21× |
   | Mac | 7.80× |
 
-  The paper itself measured 1191.4 s → 532.9 s, which is 2.24× with 8 executors.
+  The paper itself measured 1191.4 s → 532.9 s, which is 2.24× with 8 executors. That is a mean over datasets, using the GPT-3.5 API, which can serve concurrent calls.
+  - **This gap is our inference:** LUNAR's paper never attributes its speedup limit to the largest bucket. The D2 caps are what support it.
 - **U2. Template conflicts if split finer.** §3.6: splitting below length level "can lead to template conflict, i.e., different templates being assigned to the same log". This is why the cap exists.
 - **U3. No sharing across buckets.** Each executor works alone, on one machine.
 - **U4. Depends on GPT-3.5.**
@@ -48,12 +49,12 @@ Section numbers such as "§3.6" refer to the papers.
 
 ### UNLEASH
 - **N1. Blind chunking.** Similar logs land in different processes.
-- **N2. Separate caches cost accuracy.** §V-B: each executor's own cache "leads to a slight decrease in cache matched rate, resulting in a certain degree of inconsistency".
+- **N2. Separate caches cost accuracy.** The separate caches are a deliberate choice "to avoid conflicts". §V-B: each executor's own cache "leads to a slight decrease in cache matched rate, resulting in a certain degree of inconsistency".
   - GA falls from about 0.95 to 0.87 at 32 processes. This is read from their Fig. 9 (no exact numbers in the text); check against the plot before quoting.
 - **N3. Needs labels** (32), and assumes the first 20% of logs represents the rest.
 
 ### MicLog
-- **M1. Speed relies on locality.** Its cache works because similar logs recur close together in one stream, so splitting the stream breaks it.
+- **M1. Part of its speed relies on locality.** Its LRU cache level works because similar logs recur close together in one stream, so splitting the stream weakens it. Its pattern cache does not depend on order.
 - **M2. Needs labelled data;** no public code.
 
 ### Combined gap
@@ -82,7 +83,11 @@ Step numbers refer to the 13-step pipeline in the proposal deck. Stage numbers r
 
 ## 4. Limits of the plan (state these in the report)
 
-1. **The GPU stays a queue.** One LLM server answers one request at a time, so LLM time doesn't shrink with more partitions. Speedup comes only from the non-LLM work, which is why HDFS and Spark are the datasets that show it.
+1. **The GPU stays a queue.** One LLM server answers one request at a time, so LLM time doesn't shrink with more partitions.
+   - Speedup comes only from the non-LLM work, which is why HDFS and Spark are the datasets that show it.
+   - It is bounded by total time ÷ LLM time: about 1.9–3.6× for HDFS on our GPU.
+   - Going past that bound needs batched LLM serving (`PLAN.md` §7).
+   - Because LibreLog's grouping tree splits by length first, grouping each length bucket in parallel (`length_exact`) gives exactly serial's groups. That is the baseline LSH+Redis must beat.
 2. **LLM calls can at best match serial LibreLog.** Serial LibreLog already has one global memory. The win is against split work with separate caches and against the length cap, not against serial LibreLog.
 3. **PA problems are inherited** and affect every configuration equally (reproduction findings):
    - **F1:** the scorer's comma asymmetry.
