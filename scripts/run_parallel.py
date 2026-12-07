@@ -55,7 +55,7 @@ def log(msg):
 def prepare_store(cfg, run_id: str, out_dir: Path) -> None:
     """Fresh namespace for a new run; on resume drop only claims left by a crash."""
     store = RunStore(cfg, run_id)
-    if not any(out_dir.glob("part-*")):
+    if not any(out_dir.glob("part-[0-9][0-9][0-9][0-9]")):
         n = store.clear()
         if n:
             log(f"cleared {n} stale Redis keys of {run_id}")
@@ -157,7 +157,7 @@ def run_one(spark, cfg, system: str, method: str, P: int, run: str, oracle: bool
     spark.createDataFrame(out, PRED_SCHEMA).write.mode("overwrite").parquet(str(out_dir / "predictions"))
     wall = time.time() - t0
 
-    parts = [json.loads(p.read_text()) for p in sorted(out_dir.glob("part-*/done.json"))]
+    parts = [json.loads(p.read_text()) for p in sorted(out_dir.glob("part-[0-9][0-9][0-9][0-9]/done.json"))]
     ev = evaluate(spark, dataset_files(cfg, system)["structured"], out_dir / "predictions")
     s = lambda k: sum(p[k] for p in parts)  # noqa: E731
     stats = {

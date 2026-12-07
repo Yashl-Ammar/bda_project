@@ -41,7 +41,10 @@ import pickle
 import random
 import time
 import zlib
+from datetime import datetime
 from pathlib import Path
+
+from pipeline.durable import intact, sync_dir, sync_file
 
 PARTITIONERS = ("single", "hash", "length", "random_split", "lsh")
 SHARING = ("private", "live")
@@ -182,6 +185,7 @@ def _parse_partition(idx: int, contents: list, truth: dict, conf: dict, pdir: Pa
         if won:
             store.r.set(ckey, "done")
         ev.res_list_to_file(res, str(pdir), regex_sample=conf["k"])
+        sync_file(result_csv)          # the checkpoint below records these bytes as final
 
         done.add(eid)
         st["done"].append(eid)
@@ -199,6 +203,7 @@ def _parse_partition(idx: int, contents: list, truth: dict, conf: dict, pdir: Pa
             f.flush()
             os.fsync(f.fileno())
         os.replace(tmp, ckpt)
+        sync_dir(pdir)
 
     stats = {
         "part": idx, "logs": len(contents), "groups": len(groups_dict),
@@ -218,7 +223,29 @@ def _parse_partition(idx: int, contents: list, truth: dict, conf: dict, pdir: Pa
     }
     if not result_csv.exists():           # every group was empty
         result_csv.write_text("Content,EventId,RegexTemplate\n")
+    sync_file(result_csv)
+    stats["csv_size"] = result_csv.stat().st_size
     return stats
+
+
+def _check_partition(pdir: Path, k: int) -> None:
+    """Move a partition whose outputs were damaged by an unclean shutdown aside."""
+    result_csv, done_file, ckpt = pdir / f"{k}.csv", pdir / "done.json", pdir / "checkpoint.pkl"
+    try:
+        if done_file.exists():
+            ok, msg = intact(result_csv, json.loads(done_file.read_text()).get("csv_size", 0))
+        elif ckpt.exists():
+            with open(ckpt, "rb") as f:
+                ok, msg = intact(result_csv, pickle.load(f)["csv_size"])
+        else:
+            return
+    except Exception as e:                # unreadable done.json or checkpoint
+        ok, msg = False, f"unreadable state: {e!r}"
+    if not ok:
+        aside = pdir.with_name(f"{pdir.name}.damaged-{datetime.now():%Y%m%d-%H%M%S}")
+        pdir.rename(aside)
+        pdir.mkdir()
+        (pdir / "parser.log").write_text(f"previous attempt damaged ({msg}); moved to {aside.name}\n")
 
 
 def run_partition(idx: int, it, conf: dict):
@@ -228,13 +255,18 @@ def run_partition(idx: int, it, conf: dict):
         return
     pdir = Path(conf["out_dir"]) / f"part-{idx:04d}"
     pdir.mkdir(parents=True, exist_ok=True)
+    _check_partition(pdir, conf["k"])
     done_file = pdir / "done.json"
     if not done_file.exists():
         contents = [r[1] for r in rows]
         truth = {r[1]: r[2] for r in rows} if conf["oracle"] else {}
         with open(pdir / "parser.log", "a") as logf, contextlib.redirect_stdout(logf):
             stats = _parse_partition(idx, contents, truth, conf, pdir)
-        done_file.write_text(json.dumps(stats, indent=1))
+        tmp = done_file.with_suffix(".tmp")
+        tmp.write_text(json.dumps(stats, indent=1))
+        sync_file(tmp)
+        os.replace(tmp, done_file)
+        sync_dir(pdir)
     regex_of = {}
     with open(pdir / f"{conf['k']}.csv", newline="", encoding="utf-8") as f:
         r = csv.reader(f)

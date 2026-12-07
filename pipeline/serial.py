@@ -31,6 +31,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
+from pipeline.durable import intact, sync_dir, sync_file
 from pipeline.librelog_bridge import DEFAULT_MODEL, ServerPipeline, import_librelog
 from pipeline.scoring import score_librelog_output
 
@@ -42,6 +43,7 @@ def _save_checkpoint(path: Path, state: dict) -> None:
         f.flush()
         os.fsync(f.fileno())
     os.replace(tmp, path)  # atomic: a crash never leaves a half-written checkpoint
+    sync_dir(path.parent)  # and the swap itself survives a power cut
 
 
 def _size(p: Path) -> int:
@@ -62,10 +64,22 @@ def run_serial(system: str, gt_csv: Path, out_root: Path, client, seed: int = 42
     if stats_file.exists():
         log(f"{system}: already finished, skipping ({stats_file})")
         return json.loads(stats_file.read_text())
-    out_path.mkdir(parents=True, exist_ok=True)
     ckpt_file = out_path / "checkpoint.pkl"
     result_csv = out_path / f"{regex_sample}.csv"
     group_csv = out_path / "group.csv"
+    if ckpt_file.exists():
+        # Outputs damaged by an unclean shutdown cannot be resumed safely:
+        # keep them aside for inspection and start this dataset again.
+        with open(ckpt_file, "rb") as f:
+            st0 = pickle.load(f)
+        problems = [msg for ok, msg in (intact(result_csv, st0["result_csv_size"]),
+                                        intact(group_csv, st0["group_csv_size"])) if not ok]
+        if problems:
+            aside = out_path.with_name(f"{system}.damaged-{datetime.now():%Y%m%d-%H%M%S}")
+            out_path.rename(aside)
+            log(f"{system}: outputs damaged ({'; '.join(problems)}); moved to {aside.name}, "
+                f"starting this dataset again from scratch")
+    out_path.mkdir(parents=True, exist_ok=True)
     setting = ev.benchmark_settings[system]
 
     # --- evaluator.py:446-475, unchanged apart from paths and the pipeline ---
@@ -119,6 +133,8 @@ def run_serial(system: str, gt_csv: Path, out_root: Path, client, seed: int = 42
         parser.current_group = eventid
         res_list = parser.parse(groups_dict[eventid], logs_from_group)
         ev.res_list_to_file(res_list, str(out_path), regex_sample=regex_sample)
+        sync_file(result_csv)      # the checkpoint below records these bytes as final
+        sync_file(group_csv)
 
         done.append(eventid)
         done_set.add(eventid)

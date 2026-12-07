@@ -3,7 +3,9 @@
 # dataset is finished (crash, out of memory, LLM server died), restart it.
 # overnight.sh restarts the LLM server when needed, and every dataset resumes
 # from its checkpoint, so a restart loses at most the group in progress.
-#   setsid nohup bash scripts/keepalive.sh > runs/keepalive.log 2>&1 &
+#   cd ~/bda_project && setsid nohup bash scripts/keepalive.sh > runs/keepalive.log 2>&1 &
+# This is the one command to start an unattended run; it calls overnight.sh,
+# whose output goes to runs/overnight.log.
 # Waits for an overnight.sh that is already running, then makes up to
 # MAX_PASSES passes over the unfinished datasets.
 DATASETS=${DATASETS:-"BGL Hadoop HealthApp OpenStack Mac Spark Thunderbird"}
