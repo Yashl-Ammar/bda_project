@@ -8,9 +8,9 @@
 Apache Zookeeper Linux Proxifier OpenSSH HPC --methods single_private length_private length_live single_private_rec length_private_rec length_live_rec --P 8 --cores 8 --driver-memory 3g --run llm-main
 # 2. blind splitting (UNLEASH-style), with and without sharing
 Apache Zookeeper Linux Proxifier OpenSSH HPC --methods hash_private hash_live hash_private_rec hash_live_rec --P 8 --cores 8 --driver-memory 3g --run llm-main
-# 3. decides the final system (STATUS.md): lsh_live vs length_live, real LLM
+# 3-4. sharing candidates for the final system (STATUS.md), real LLM
 Apache Zookeeper Linux Proxifier OpenSSH HPC --methods lsh_live lsh_live_rec --P 8 --cores 8 --driver-memory 3g --run llm-main
-# 4. splitting ablations: plain salting, no sharing, sharing between rounds
-Apache Zookeeper Linux Proxifier OpenSSH HPC --methods lsh_private random_split_live lsh_rounds --P 8 --cores 8 --driver-memory 3g --run llm-main
-# 5. length_exact must equal single_private (checked with the oracle already)
-Apache Zookeeper Linux Proxifier OpenSSH HPC --methods length_exact --P 8 --cores 8 --driver-memory 3g --run llm-main
+# 4. salting only (random_split) and sharing between rounds
+Apache Zookeeper Linux Proxifier OpenSSH HPC --methods random_split_live random_split_live_rec lsh_rounds lsh_rounds_rec --P 8 --cores 8 --driver-memory 3g --run llm-main
+# 5. not candidates: LSH without sharing; length_exact (must equal single_private)
+Apache Zookeeper Linux Proxifier OpenSSH HPC --methods lsh_private length_exact --P 8 --cores 8 --driver-memory 3g --run llm-main

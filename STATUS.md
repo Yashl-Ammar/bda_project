@@ -43,25 +43,24 @@ Results: `results/parallel/parallel_llm-main.csv` (notes in `results/parallel/NO
 | When | Computer runs | People do |
 |---|---|---|
 | Tue night | finish hash methods (real LLM) | – |
-| Wed | `lsh_live` on the 6 datasets (~3 h) → **pick the final system by the rule below** → memory check on HDFS → start the **final run** (14 datasets) | – |
-| Thu | final run finishes; oracle call counts start | start writing the report |
-| Fri | oracle counts; remaining real-LLM methods (LSH, rounds, exact) | write |
+| Wed | real LLM: `lsh_live`, then `random_split_live` and `lsh_rounds` (all with `_rec`) | – |
+| Thu morning | **look at all candidates, pick the final system by the rule below**; memory check on HDFS; start the **final run** (14 datasets, ~15 h) | start writing the report |
+| Fri | final run finishes; oracle call counts | write |
 | Sat | everything stops by the evening; build tables and figures | write |
 | Sun | – | finish, proofread, submit |
 
-If we fall behind, we cut, in this order: oracle repeats and P sweep → `lsh_private` / `lsh_rounds` with the real LLM → `length_exact` with the real LLM.
+If we fall behind, we cut, in this order: `lsh_private` and `length_exact` with the real LLM (they have oracle counts) → oracle repeats and P sweep → hash on HPC with the real LLM.
 
 ## Decisions waiting
-- [ ] **Final run configuration:** decided from the real-LLM results (user, 2026-12-08).
-  `lsh_live` (+rec) runs next on the 6 datasets, right after hash (about Wed 09:00-12:00).
-  **Rule, fixed before the results exist:** compare `lsh_live_rec` with `length_live_rec` on the 6 datasets.
-  Choose `lsh_live_rec` (the plan's full design) if BOTH hold:
-  1. mean GA and mean FGA are at most 1.0 point lower than `length_live_rec`;
-  2. total LLM calls (first + retry) are at most 5% higher.
-  Otherwise choose `length_live_rec`.
-  Why this rule: on these small datasets LSH can't show its benefit (balancing very large length
-  buckets), so the test is that it costs nothing; its benefit on large datasets comes from the
-  partition-quality results (Stage 3).
+- [ ] **Final run configuration:** chosen only after ALL sharing candidates have real-LLM results
+  on the 6 datasets (user, 2026-12-08). Expected around Thu morning.
+  **Candidates:** `length_live_rec`, `lsh_live_rec`, `random_split_live_rec`, `lsh_rounds_rec`
+  (methods without sharing can't be the final system; `length_exact` is serial's exact behaviour).
+  **Rule, fixed before the results exist:**
+  1. Keep the candidates whose mean GA and mean FGA over the 6 datasets are within 1.0 point of the best candidate.
+  2. Of those, choose the one with the fewest total LLM calls (first + retry).
+  3. If several are within 5% of the fewest calls, prefer the plan's full design `lsh_live_rec`,
+     then `length_live_rec` (simplest), then the others.
 
 ## Key results so far
 - Length-based splitting loses nothing: `length_private` = `single_private` on all 6 datasets.
