@@ -1,0 +1,7 @@
+# Part A: LLM-call counting with the ground-truth stand-in LLM (no GPU), all methods,
+# the 10 datasets up to 0.64M logs. The 4 large ones (BGL, HDFS, Spark, Thunderbird)
+# are in plans/oracle-large.txt, after a memory check.
+# Run:  setsid nohup bash scripts/experiments.sh plans/oracle-medium.txt > runs/experiments-oracle.log 2>&1 &
+Apache Zookeeper Linux Proxifier OpenSSH HPC Hadoop HealthApp OpenStack Mac --methods single_private length_exact length_private length_live hash_private hash_live random_split_live lsh_private lsh_rounds lsh_live single_private_rec length_private_rec hash_private_rec hash_live_rec lsh_live_rec --oracle --P 8 --cores 8 --driver-memory 3g --run oracle-main
+# worker-count sweep for the private/shared comparison
+Apache Zookeeper Linux Proxifier OpenSSH HPC Hadoop HealthApp OpenStack Mac --methods length_private length_live hash_private hash_live lsh_private lsh_live --oracle --P 2 4 12 --cores 12 --driver-memory 3g --run oracle-main

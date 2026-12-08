@@ -40,3 +40,27 @@ The `length_bucket` rows reproduce the D1 diagnostic exactly: OpenSSH 22.04% and
 - MinHash/LSH gets close to the balance of random splitting while keeping templates together almost as well as whole length buckets. This is the first half of the Stage 3 checkpoint in `docs/PLAN.md` §4.
 - Packing several buckets per worker lowers private-cache waste. HPC has 55 extra pairs with one cache per bucket, but 14 with 8 packed workers.
 - `balance_cap` counts logs only. The plan's second checkpoint condition (predicted gain over length partitioning by more than about 1.1× on a large dataset, using per-bucket grouping time) still needs the large datasets.
+
+## lsh_tuning_2026-12-08.csv (LSH parameter sweep; parameters frozen from it)
+
+- **Command:** `scripts/stage3_queue.sh` step `tune` = `python scripts/tune_lsh.py BGL HDFS --P 8 --out results/partitioning/lsh_tuning_2026-12-08.csv`.
+- **Code:** commit `88ae079`. Spark `local[6]`, driver 4g, WSL2 with 12 GB RAM; nothing else running. 16 min.
+- **Grid:** `lsh_threshold` ∈ {0.3, 0.5, 0.7, 0.9} × `lsh_token_min_frac` ∈ {1e-5, 1e-4, 1e-3, 1e-2}; `lsh_num_perm` 64 and `salt_factor` 1.0 fixed. One `random_split` row per dataset as the balance reference.
+- **Tuning datasets:** BGL (4.6M logs) and HDFS (11.2M), the two large datasets whose serial runs fit comfortably in memory. Spark and Thunderbird are held out: they are only evaluated with the frozen parameters.
+- **Selection rule, written in `scripts/tune_lsh.py` before the sweep ran:**
+  1. keep configurations with skew ≤ 1.25 (busiest partition / ideal size) on every tuning dataset;
+  2. pick the lowest total `extra_template_part_pairs` over the tuning datasets;
+  3. ties: fewer distinct token sets, then the higher threshold.
+- **Result: `lsh_threshold` 0.7, `lsh_token_min_frac` 0.01**, frozen in `configs/default.yaml` (commit `d2e9561`). 23 extra pairs over both datasets (next best 24 and 26), skew at most 1.11, 59 distinct token sets.
+
+| Dataset (P = 8) | Method | Templates split | Extra pairs | Skew |
+|---|---|---|---|---|
+| BGL | random_split | 25.0% | 119 | 1.01 |
+| BGL | lsh (frozen) | 3.8% | 16 | 1.01 |
+| HDFS | random_split | 54.3% | 26 | 1.24 |
+| HDFS | lsh (frozen) | 13.0% | 7 | 1.11 |
+
+- **Interpretation:**
+  - At the same balance, MinHash/LSH clustering of frequent-token sets splits 4–7× fewer templates than plain salting.
+  - A high `lsh_token_min_frac` works best: keeping only very frequent tokens (in ≥ 1% of logs) leaves mostly the constant words of templates, so logs of one template collapse to one token set.
+  - Every configuration met the skew limit, so the rule was decided by extra pairs alone.

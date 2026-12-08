@@ -1,0 +1,14 @@
+# Part B: real-LLM accuracy runs (docs/PLAN.md §5), highest priority first.
+# Datasets: the 4 small ones + OpenSSH + HPC (Mac is too slow: 3.7 h per method;
+# it is in the oracle runs and the final full run). P = 8 on 8 Spark cores, so
+# all partitions run at the same time. *_rec reuse their base run (no LLM).
+# Run:  setsid nohup bash scripts/experiments.sh plans/llm-accuracy.txt > runs/experiments-llm.log 2>&1 &
+
+# 1. headline (length buckets, private vs shared) + the group-seeded serial reference
+Apache Zookeeper Linux Proxifier OpenSSH HPC --methods single_private length_private length_live single_private_rec length_private_rec length_live_rec --P 8 --cores 8 --driver-memory 3g --run llm-main
+# 2. blind splitting (UNLEASH-style), with and without sharing
+Apache Zookeeper Linux Proxifier OpenSSH HPC --methods hash_private hash_live hash_private_rec hash_live_rec --P 8 --cores 8 --driver-memory 3g --run llm-main
+# 3. splitting ablations: LSH vs plain salting, sharing modes
+Apache Zookeeper Linux Proxifier OpenSSH HPC --methods lsh_live lsh_live_rec lsh_private random_split_live lsh_rounds --P 8 --cores 8 --driver-memory 3g --run llm-main
+# 4. length_exact must equal single_private (checked with the oracle already)
+Apache Zookeeper Linux Proxifier OpenSSH HPC --methods length_exact --P 8 --cores 8 --driver-memory 3g --run llm-main
