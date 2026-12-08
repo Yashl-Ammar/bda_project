@@ -297,7 +297,7 @@ def main() -> int:
     res_dir = cfg["paths"]["results"] / "parallel"
     res_dir.mkdir(parents=True, exist_ok=True)
     res_file = res_dir / f"parallel_{run}.csv"
-    spark = get_spark(cfg, f"parallel-{run}")
+    spark = get_spark(cfg, f"parallel-{run}", preload_librelog=False)  # see pipeline/spark_daemon.py; enable once measured
     spark.conf.set("spark.sql.execution.arrow.pyspark.enabled", "false")  # pyarrow needs NumPy 2
     for system in args.datasets:
         for method in args.methods:

@@ -105,9 +105,13 @@ def main() -> int:
         rows = []
         t_all = time.time()
         for L, n in sizes:
-            it = (logs.filter(F.col("length") == L).select("LineId", "Content")
-                  .orderBy("LineId").toLocalIterator())
-            contents = [r["Content"] for r in it]
+            # stream unsorted and sort here: a Spark orderBy of a 4M-row bucket
+            # overflowed the 4 GB driver heap (local mode) on Spark/Thunderbird
+            rows = [(r[0], r[1]) for r in logs.filter(F.col("length") == L)
+                    .select("LineId", "Content").toLocalIterator()]
+            rows.sort()
+            contents = [c for _, c in rows]
+            del rows
             tree = ev.grouping.LogParser(rex=setting["regex"], depth=setting["depth"], st=setting["st"])
             t = time.time()
             grouped = tree.parse(contents)
