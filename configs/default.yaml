@@ -40,4 +40,4 @@ partitioning:                   # tuned once in Stage 3 (no LLM), then frozen
   lsh_num_perm: 64              # MinHash permutations
   lsh_threshold: 0.7            # LSH Jaccard threshold for clustering token sets
   lsh_token_min_frac: 0.01      # frequent token: doc freq >= this share of logs
-  reconcile_jaccard_threshold: 0.5   # *_rec: compatibility threshold (pipeline/reconcile.py); provisional
+  reconcile_jaccard_threshold: 0.6   # *_rec: FROZEN 2026-12-08 by scripts/tune_reconcile.py (results/reconcile/)
