@@ -64,6 +64,10 @@ If we fall behind, we cut, in this order: `lsh_private` and `length_exact` with 
   Preference (not a decision): `lsh_live_rec` is the system we proposed, so we hope it qualifies.
   The rule above stays as written either way.
 
+- [ ] **Headline metrics for the report** (LLM calls vs wall time vs accuracy/consistency): to settle
+  after the real-LLM results are in (user, 2026-12-08). Plan default: LLM calls headline, time secondary.
+- [ ] To check: group-level comparison of serial vs `length_live` on HPC (which groups skipped the LLM thanks to shared templates).
+
 ## Key results so far
 - Length-based splitting loses nothing: `length_private` = `single_private` on all 6 datasets.
 - Sharing helps: HPC `length_live` 225+132 vs 259+162 calls (−15%), 1.6× faster.
