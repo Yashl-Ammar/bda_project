@@ -94,10 +94,10 @@ The `length_bucket` rows reproduce the D1 diagnostic exactly: OpenSSH 22.04% and
 | Thunderbird | 88.0% / 6,337 / 8.00 | 33.8% / 448 / 7.12 | 2.4% / 46 / 4.67 | 3.6% / 64 / 8.00 |
 
 - **Hash** (blind splitting) splits 85–100% of templates on every dataset: under private caches, almost every template is a potential duplicate LLM call.
-- **Length** never cuts a LibreLog group. It splits only templates whose logs have several lengths (D1), but its balance is poor: 2–5× instead of 8× on 11 of 14 datasets, because one length bucket holds 20–50% of the logs (D2).
-- **LSH** keeps balance close to hash (6.6–8.0×) while splitting few templates: ≤ 13% on 12 of 14 datasets, 1.2–6× fewer extra pairs than random splitting on all 14 (Thunderbird: 64 vs 448).
+- **Length** never cuts a LibreLog group. It splits only templates whose logs have several lengths (D1), but its balance is poor: 2.0–5.2× instead of 8× on 13 of 14 datasets (Mac: 7.5×), because one length bucket holds 20–50% of the logs (D2).
+- **LSH** keeps balance close to hash (6.6–8.0×) while splitting few templates: ≤ 13% on 12 of 14 datasets, 1.4–9.5× fewer extra pairs than random splitting on all 14 (Thunderbird: 64 vs 448).
   - Exceptions: Proxifier (54.6%; 57 templates, and the largest bucket must be split) and HealthApp (26.9%).
-- **Length-bucket reference rows (P = −1)** reproduce D1 on every dataset (e.g. OpenSSH 5.3%, HPC 8.1% of templates).
+- **Length-bucket reference rows (P = −1):** `split_template_log_share` equals the D1 diagnostic exactly on all 14 datasets (largest difference 3e-17).
 
 ## bucket_grouping_time_2026-12-08.csv (measured grouping time per length bucket)
 
