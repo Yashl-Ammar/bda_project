@@ -43,7 +43,7 @@ Results: `results/parallel/parallel_llm-main.csv` (notes in `results/parallel/NO
 | When | Computer runs | People do |
 |---|---|---|
 | Tue night | finish hash methods (real LLM) | – |
-| Wed | memory check on HDFS, then start the **final run** (14 datasets) | – |
+| Wed | `lsh_live` on the 6 datasets (~3 h) → **pick the final system by the rule below** → memory check on HDFS → start the **final run** (14 datasets) | – |
 | Thu | final run finishes; oracle call counts start | start writing the report |
 | Fri | oracle counts; remaining real-LLM methods (LSH, rounds, exact) | write |
 | Sat | everything stops by the evening; build tables and figures | write |
@@ -52,7 +52,16 @@ Results: `results/parallel/parallel_llm-main.csv` (notes in `results/parallel/NO
 If we fall behind, we cut, in this order: oracle repeats and P sweep → `lsh_private` / `lsh_rounds` with the real LLM → `length_exact` with the real LLM.
 
 ## Decisions waiting
-- [ ] **Final run configuration:** `lsh_live_rec` (the plan's full design, recommended) or `length_live_rec`?
+- [ ] **Final run configuration:** decided from the real-LLM results (user, 2026-12-08).
+  `lsh_live` (+rec) runs next on the 6 datasets, right after hash (about Wed 09:00-12:00).
+  **Rule, fixed before the results exist:** compare `lsh_live_rec` with `length_live_rec` on the 6 datasets.
+  Choose `lsh_live_rec` (the plan's full design) if BOTH hold:
+  1. mean GA and mean FGA are at most 1.0 point lower than `length_live_rec`;
+  2. total LLM calls (first + retry) are at most 5% higher.
+  Otherwise choose `length_live_rec`.
+  Why this rule: on these small datasets LSH can't show its benefit (balancing very large length
+  buckets), so the test is that it costs nothing; its benefit on large datasets comes from the
+  partition-quality results (Stage 3).
 
 ## Key results so far
 - Length-based splitting loses nothing: `length_private` = `single_private` on all 6 datasets.
