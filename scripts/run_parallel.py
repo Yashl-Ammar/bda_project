@@ -5,7 +5,10 @@ Stages 4-5: run LibreLog on Spark partitions (pipeline/parallel.py).
     python scripts/run_parallel.py Apache --methods single_private --oracle
 
 Methods are <partitioner>_<sharing>, e.g. single_private (serial, group-
-seeded), length_private, length_live, hash_private, hash_live, lsh_live.
+seeded), length_exact, length_private, length_live, hash_private, hash_live,
+random_split_live, lsh_private, lsh_rounds, lsh_live (pipeline/parallel.py).
+Any method + "_rec" (e.g. lsh_live_rec, single_private_rec) reuses that
+method's predictions and adds reconciliation (pipeline/reconcile.py, no LLM).
 --oracle replaces the LLM with the ground-truth stand-in (no GPU): for
 testing, and for counting calls under a perfect model.
 
@@ -35,8 +38,10 @@ from pyspark.sql import types as T  # noqa: E402
 
 from pipeline.config import dataset_files, git_commit, load_config  # noqa: E402
 from pipeline.librelog_bridge import DEFAULT_MODEL  # noqa: E402
-from pipeline.parallel import parse_method, run_partition  # noqa: E402
+from pipeline.parallel import (exact_predictions, group_buckets, parse_method,  # noqa: E402
+                               run_exact_loop, run_partition)
 from pipeline.partitioning import assign, load_logs, params  # noqa: E402
+from pipeline.reconcile import reconcile  # noqa: E402
 from pipeline.scoring import _lunar, regex_to_template, score, score_pairs  # noqa: E402
 from pipeline.spark import get_spark  # noqa: E402
 from pipeline.store import RunStore  # noqa: E402
@@ -125,7 +130,71 @@ def evaluate(spark, gt_csv: Path, pred_dir: Path) -> dict:
     return out
 
 
+def _assignment(spark, cfg, system, partitioner, P, out_dir: Path):
+    """Partition of every log, computed once per run and saved (LineId, part).
+
+    Reused on resume and by every round, so a run never sees two different
+    assignments (LSH cluster ids depend on collect order)."""
+    path = out_dir / "assignment"
+    info_file = out_dir / "assignment_info.json"
+    if not (path / "_SUCCESS").exists():
+        df = load_logs(spark, cfg, system, with_truth=False)
+        if partitioner == "single":
+            pdf, info = df.withColumn("part", F.lit(0)), {}
+        else:
+            pdf, info = assign(spark, cfg, system, df, partitioner, P)
+        info_file.write_text(json.dumps(info, default=str))   # before _SUCCESS appears
+        pdf.select("LineId", "part").write.mode("overwrite").parquet(str(path))
+    return spark.read.parquet(str(path)), json.loads(info_file.read_text())
+
+
+def _append_row(res_file: Path, stats: dict) -> None:
+    row = pd.DataFrame([stats])
+    if res_file.exists():
+        old = pd.read_csv(res_file)
+        keep = ~((old.dataset == stats["dataset"]) & (old.method == stats["method"])
+                 & (old.P == stats["P"]) & (old.oracle == stats["oracle"]))
+        row = pd.concat([old[keep], row], ignore_index=True)
+    row.to_csv(res_file, index=False)
+
+
+def run_rec(spark, cfg, system: str, method: str, P: int, run: str, oracle: bool, res_file: Path) -> dict:
+    """<base>_rec: the base method's predictions after reconciliation (no LLM)."""
+    base = method[:-len("_rec")]
+    base_stats = run_one(spark, cfg, system, base, P, run, oracle, res_file)
+    P = base_stats["P"]
+    base_dir = cfg["paths"]["runs"] / "parallel" / run / system / f"{base}_P{P}"
+    out_dir = cfg["paths"]["runs"] / "parallel" / run / system / f"{method}_P{P}"
+    stats_file = out_dir / "run_stats.json"
+    if stats_file.exists():
+        log(f"{system} {method}_P{P}: already finished, skipping")
+        return json.loads(stats_file.read_text())
+    out_dir.mkdir(parents=True, exist_ok=True)
+    t0 = time.time()
+    preds = spark.read.parquet(str(base_dir / "predictions"))
+    regexes = [r[0] for r in preds.select("regex").distinct().collect()]
+    thr = float((cfg.get("partitioning") or {}).get("reconcile_jaccard_threshold") or 0.5)
+    mapping, info = reconcile(regexes, threshold=thr)
+    bm = spark.sparkContext.broadcast(mapping)
+    remap = F.udf(lambda rx: bm.value.get(rx, rx), T.StringType())
+    (preds.withColumn("regex", remap("regex")).write.mode("overwrite")
+     .parquet(str(out_dir / "predictions")))
+    ev = evaluate(spark, dataset_files(cfg, system)["structured"], out_dir / "predictions")
+    stats = {**base_stats, **ev, "method": method,
+             **{f"rec_{k}": v for k, v in info.items()},
+             "rec_s": round(time.time() - t0, 1),
+             "commit": git_commit(), "finished_at": datetime.now().isoformat(timespec="seconds")}
+    stats_file.write_text(json.dumps(stats, indent=2, default=str))
+    log(f"{system} {method}_P{P}: templates {info['templates_before']} -> {info['templates_after']} | "
+        f"GA {stats['GA_norm']:.3f} PA {stats['PA_norm']:.3f} FGA {stats['FGA_norm']:.3f} "
+        f"FTA {stats['FTA_norm']:.3f} | conflicts {base_stats['conflict_events']} -> {stats['conflict_events']}")
+    _append_row(res_file, stats)
+    return stats
+
+
 def run_one(spark, cfg, system: str, method: str, P: int, run: str, oracle: bool, res_file: Path) -> dict:
+    if method.endswith("_rec"):
+        return run_rec(spark, cfg, system, method, P, run, oracle, res_file)
     partitioner, sharing = parse_method(method)
     if partitioner == "single":
         P = 1
@@ -137,24 +206,41 @@ def run_one(spark, cfg, system: str, method: str, P: int, run: str, oracle: bool
         return json.loads(stats_file.read_text())
     out_dir.mkdir(parents=True, exist_ok=True)
     run_id = f"{run}-{system}-{tag}"
-    if sharing == "live":
+    if sharing in ("live", "rounds"):
         prepare_store(cfg, run_id, out_dir)
 
     log(f"=== {system} {tag} ({'oracle' if oracle else 'LLM server'}) ===")
     t0 = time.time()
-    df = load_logs(spark, cfg, system, with_truth=True, content=True)
-    if partitioner == "single":
-        pdf, info = df.withColumn("part", F.lit(0)), {}
-    else:
-        pdf, info = assign(spark, cfg, system, df, partitioner, P)
-    rdd = (pdf.select("part", "LineId", "Content", "EventTemplate").rdd
-           .map(lambda r: (r[0], (r[1], r[2], r[3])))
-           .partitionBy(P, lambda k: k))
+    asg, info = _assignment(spark, cfg, system, partitioner, P, out_dir)
+    df = load_logs(spark, cfg, system, with_truth=True, content=True).join(asg, "LineId")
     conf = {"system": system, "sharing": sharing, "oracle": oracle, "run_id": run_id,
             "out_dir": str(out_dir), "cfg": cfg, "k": cfg["librelog"]["regex_sample"],
-            "seed": cfg["librelog"]["seed"], "model_path": DEFAULT_MODEL}
-    out = rdd.mapPartitionsWithIndex(lambda i, it: run_partition(i, it, conf))
-    spark.createDataFrame(out, PRED_SCHEMA).write.mode("overwrite").parquet(str(out_dir / "predictions"))
+            "seed": cfg["librelog"]["seed"], "model_path": DEFAULT_MODEL,
+            "rounds": int((cfg.get("parallel") or {}).get("rounds", 4))}
+    pred_path = str(out_dir / "predictions")
+    if sharing == "exact":
+        rdd = (df.select("part", "LineId", "Content", "EventTemplate", "length").rdd
+               .map(lambda r: (r[0], (r[1], r[2], r[3], r[4]))).partitionBy(P, lambda k: k))
+        tg = time.time()
+        index = rdd.mapPartitionsWithIndex(lambda i, it: group_buckets(i, it, conf)).collect()
+        grouping_wall = time.time() - tg
+        log(f"{system} {tag}: {len(index)} groups from parallel grouping ({grouping_wall:.0f}s)")
+        run_exact_loop(conf, index)
+        rdd = (df.select("part", "LineId", "Content", "EventTemplate").rdd
+               .map(lambda r: (r[0], (r[1], r[2], r[3]))).partitionBy(P, lambda k: k))
+        out = rdd.mapPartitionsWithIndex(lambda i, it: exact_predictions(i, it, conf))
+        spark.createDataFrame(out, PRED_SCHEMA).write.mode("overwrite").parquet(pred_path)
+    else:
+        rdd = (df.select("part", "LineId", "Content", "EventTemplate").rdd
+               .map(lambda r: (r[0], (r[1], r[2], r[3]))).partitionBy(P, lambda k: k))
+        if sharing == "rounds":
+            for r in range(conf["rounds"] - 1):
+                c = dict(conf, round=r)
+                rdd.mapPartitionsWithIndex(lambda i, it, c=c: run_partition(i, it, c)).count()
+                log(f"{system} {tag}: round {r + 1}/{conf['rounds']} done")
+            conf = dict(conf, round=conf["rounds"] - 1)
+        out = rdd.mapPartitionsWithIndex(lambda i, it: run_partition(i, it, conf))
+        spark.createDataFrame(out, PRED_SCHEMA).write.mode("overwrite").parquet(pred_path)
     wall = time.time() - t0
 
     parts = [json.loads(p.read_text()) for p in sorted(out_dir.glob("part-[0-9][0-9][0-9][0-9]/done.json"))]
@@ -171,11 +257,15 @@ def run_one(spark, cfg, system: str, method: str, P: int, run: str, oracle: bool
         "claim_wait_s": round(s("claim_wait_s"), 1),
         "wall_s": round(wall, 1),
         "slowest_part_s": round(max(p["grouping_s"] + p["loop_s"] for p in parts), 1),
+        "grouping_wall_s": round(grouping_wall, 1) if sharing == "exact" else "",
         "grouping_s_sum": round(s("grouping_s"), 1),
         "llm_parsing_s_sum": round(s("llm_parsing_s"), 1),
-        "resumes": max(p["resumes"] for p in parts),
+        # rounds reload each partition's checkpoint once per later round: not a crash
+        "resumes": max(0, max(p["resumes"] for p in parts)
+                       - (conf["rounds"] - 1 if sharing == "rounds" else 0)),
         **{f"part_{k}": v for k, v in info.items() if k not in ("method", "P")},
         "params": str(params(cfg)) if partitioner in ("lsh", "random_split") else "",
+        "rounds": conf["rounds"] if sharing == "rounds" else "",
         "commit": git_commit(), "finished_at": datetime.now().isoformat(timespec="seconds"),
     }
     stats_file.write_text(json.dumps(stats, indent=2, default=str))
@@ -183,12 +273,7 @@ def run_one(spark, cfg, system: str, method: str, P: int, run: str, oracle: bool
         f"GA {stats['GA_norm']:.3f} PA {stats['PA_norm']:.3f} FGA {stats['FGA_norm']:.3f} "
         f"FTA {stats['FTA_norm']:.3f} | conflicts {stats['conflict_events']} "
         f"(cross-part {stats['conflict_events_cross_part']}) | claims waited {stats['claims_waited']} | {wall:.0f}s")
-    row = pd.DataFrame([stats])
-    if res_file.exists():
-        old = pd.read_csv(res_file)
-        keep = ~((old.dataset == system) & (old.method == method) & (old.P == P) & (old.oracle == oracle))
-        row = pd.concat([old[keep], row], ignore_index=True)
-    row.to_csv(res_file, index=False)
+    _append_row(res_file, stats)
     return stats
 
 
@@ -216,7 +301,7 @@ def main() -> int:
     spark.conf.set("spark.sql.execution.arrow.pyspark.enabled", "false")  # pyarrow needs NumPy 2
     for system in args.datasets:
         for method in args.methods:
-            Ps = [1] if parse_method(method)[0] == "single" else args.P
+            Ps = [1] if parse_method(method.removesuffix("_rec"))[0] == "single" else args.P
             for P in Ps:
                 run_one(spark, cfg, system, method, P, run, args.oracle, res_file)
     spark.stop()

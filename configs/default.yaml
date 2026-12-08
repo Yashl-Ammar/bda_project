@@ -30,6 +30,9 @@ librelog:                       # the reproduction's settings (~/librelog-repro)
   max_retries: 3
   seed: 42
 
+parallel:
+  rounds: 4                     # *_rounds: groups of each partition cut into this many rounds
+
 partitioning:                   # tuned once in Stage 3 (no LLM), then frozen
   # Provisional values (2026-12-06), used for the first Stage 3 runs on the
   # small datasets. To be tuned on a sample of a large dataset, then frozen.

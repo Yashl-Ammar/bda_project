@@ -1,34 +1,30 @@
 """
-Stages 4-5: LibreLog on Spark partitions, with private caches or a shared
-Redis template store.
+Stages 4-5: LibreLog on Spark partitions, with private caches, a shared
+Redis template store, sharing between rounds, or one global LLM loop.
 
 A method is <partitioner>_<sharing>:
 - partitioner: single (one partition, i.e. serial), hash, length,
   random_split, lsh (pipeline/partitioning.py)
-- sharing: private (each partition has its own template memory, as in
-  UNLEASH) or live (all partitions share one memory through Redis)
+- sharing:
+  - private: each partition has its own template memory (as in UNLEASH)
+  - live:    all partitions share one memory through Redis, with claims (D2, D3)
+  - rounds:  each partition's groups are cut into R rounds (shortest first);
+             round r is one Spark job; templates found in rounds < r are pulled
+             at the start of round r, never during a round (D6)
+  - exact:   only with `length` (length_exact): Spark groups the length buckets
+             in parallel, then the driver runs ONE LLM loop over all groups in
+             serial's order with one memory (D7). Same groups, order and calls
+             as single_private; only grouping is parallel.
 
 Each Spark partition runs LibreLog's own pipeline on its logs, in LineId
 order, exactly like the serial loop: grouping tree, groups sorted shortest
 first, template memory, LLM with self-reflection. LibreLog's code is
-imported read-only. Changes, all listed in DEVIATIONS.md:
-- D1 the sampling of each group is seeded from the group's content (crc32 of
-  its smallest log), so every method, serial included, draws the same
-  sample for the same group, whichever process parses it;
-- D2 (live only) the template memory is shared through Redis: a template
-  added by one partition is pushed to a Redis list, and every partition
-  pulls new templates before each group;
-- D3 (live only) before parsing a group, a partition claims the group's key
-  (the grouping tree's template for it) with an atomic SET NX. If another
-  partition holds the claim, it waits until that one finishes, pulls the
-  new templates, and then parses, so the group is usually answered from
-  memory instead of by a second LLM call;
-- the bookkeeping file group.csv of LibreLog's evaluator is not written.
+imported read-only. Every change is listed in DEVIATIONS.md.
 
 Checkpoint and resume: each partition saves its state after every group in
 runs/.../part-NNNN/ (same scheme as pipeline/serial.py) and writes done.json
-when it finishes. Rerunning the same command skips finished partitions and
-continues the others from their last group; finished runs are skipped.
+when it finishes. length_exact also saves each length bucket's groups once
+(groups/len-NNNN.pkl). Rerunning the same command skips finished work.
 """
 
 from __future__ import annotations
@@ -41,19 +37,23 @@ import pickle
 import random
 import time
 import zlib
+from collections import OrderedDict
 from datetime import datetime
 from pathlib import Path
 
 from pipeline.durable import intact, sync_dir, sync_file
 
 PARTITIONERS = ("single", "hash", "length", "random_split", "lsh")
-SHARING = ("private", "live")
+SHARING = ("private", "live", "rounds", "exact")
 
 
 def parse_method(method: str):
     for p in PARTITIONERS:
         if method.startswith(p + "_") and method[len(p) + 1:] in SHARING:
-            return p, method[len(p) + 1:]
+            s = method[len(p) + 1:]
+            if s == "exact" and p != "length":
+                break
+            return p, s
     raise ValueError(f"unknown method {method!r}")
 
 
@@ -61,8 +61,18 @@ def group_seed(base: int, logs) -> int:
     return (base * 1_000_003 + zlib.crc32(min(logs).encode("utf-8"))) & 0xFFFFFFFF
 
 
+def _atomic_write_bytes(path: Path, data: bytes) -> None:
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    with open(tmp, "wb") as f:
+        f.write(data)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, path)
+    sync_dir(path.parent)
+
+
 # --------------------------------------------------------------------------
-# Worker side (runs inside a Spark Python worker)
+# Worker side (runs inside a Spark Python worker, or on the driver for exact)
 # --------------------------------------------------------------------------
 
 def _shared_manager_class(ev, store, owner: str):
@@ -70,7 +80,13 @@ def _shared_manager_class(ev, store, owner: str):
     lkey = store.key("templates", "list")
 
     class SharedTemplateManager(Base):
-        """LibreLog's template memory, mirrored to a Redis list."""
+        """LibreLog's template memory, mirrored to a Redis list.
+
+        Each pushed item records the round it was found in (0 for live
+        sharing). sync(before_round=r) pulls only items of rounds < r; those
+        always form a prefix of the list, because round r's Spark job starts
+        only after round r-1's has finished.
+        """
 
         def __init__(self):
             super().__init__()
@@ -78,22 +94,25 @@ def _shared_manager_class(ev, store, owner: str):
             self.syncing = False
             self.published = 0
             self.pulled = 0
+            self.round = 0
 
         def add_regex_template(self, regex_template, log=False):
             before = len(self.regex_template_set)
             out = super().add_regex_template(regex_template, log)
             if not self.syncing and len(self.regex_template_set) > before:
-                store.r.rpush(lkey, json.dumps([regex_template, log, owner]))
+                store.r.rpush(lkey, json.dumps([regex_template, log, owner, self.round]))
                 self.published += 1
             return out
 
-        def sync(self):
+        def sync(self, before_round=None):
             items = store.r.lrange(lkey, self.cursor, -1)
-            self.cursor += len(items)
             self.syncing = True
             try:
                 for it in items:
-                    regex, log, who = json.loads(it)
+                    regex, log, who, *rest = json.loads(it)
+                    if before_round is not None and (rest[0] if rest else 0) >= before_round:
+                        break
+                    self.cursor += 1
                     if who == owner:
                         continue
                     before = len(self.regex_template_set)
@@ -104,31 +123,46 @@ def _shared_manager_class(ev, store, owner: str):
     return SharedTemplateManager
 
 
-def _parse_partition(idx: int, contents: list, truth: dict, conf: dict, pdir: Path) -> dict:
+def _parse_partition(idx: int, contents, truth: dict, conf: dict, pdir: Path,
+                     groups: "OrderedDict | None" = None, n_logs: int | None = None,
+                     grouping_s: float = 0.0) -> dict | None:
+    """Parse one partition (or, with `groups`, the global loop of length_exact).
+
+    groups: optional ordered {EventId: loader}, loader() -> (group records,
+    {content: true template} or None). Without it, the grouping tree runs here
+    on `contents`. Returns the partition's stats, or None if a round of a
+    rounds run ended before the partition's last group.
+    """
     from pipeline.librelog_bridge import OraclePipeline, ServerPipeline, import_librelog
     ev = import_librelog()
-    live = conf["sharing"] == "live"
+    sharing = conf["sharing"]
+    shared = sharing in ("live", "rounds")
     owner = f"p{idx}"
     store = None
-    if live:
+    if shared:
         from pipeline.store import RunStore
         store = RunStore(conf["cfg"], conf["run_id"])
 
     t0 = time.time()
-    setting = ev.benchmark_settings[conf["system"]]
-    tree = ev.grouping.LogParser(rex=setting["regex"], depth=setting["depth"], st=setting["st"])
-    grouped = tree.parse(list(contents))
-    groups_dict = ev.sort_dict_by_content_length(ev.group_logs_using_parser(grouped))
-    t_group = time.time() - t0
+    if groups is None:
+        setting = ev.benchmark_settings[conf["system"]]
+        tree = ev.grouping.LogParser(rex=setting["regex"], depth=setting["depth"], st=setting["st"])
+        grouped = tree.parse(list(contents))
+        groups_dict = ev.sort_dict_by_content_length(ev.group_logs_using_parser(grouped))
+        t_group = time.time() - t0
+        n_logs = len(contents)
+    else:
+        groups_dict = groups
+        t_group = grouping_s
 
     if conf["oracle"]:
-        pipe = OraclePipeline(truth, conf["model_path"])
+        pipe = OraclePipeline(truth or {}, conf["model_path"])
     else:
         from llm_server.client import LLMClient
         client = LLMClient(url=conf["cfg"]["llm"]["url"], run_id=conf["run_id"], client_id=owner,
                            timeout=conf["cfg"]["llm"]["timeout_s"], connect_retries=11)
         pipe = ServerPipeline(client, conf["model_path"])
-    mgr = _shared_manager_class(ev, store, owner)() if live else ev.regex_manager.RegexTemplateManager()
+    mgr = _shared_manager_class(ev, store, owner)() if shared else ev.regex_manager.RegexTemplateManager()
     parser = ev.llama_parser.LogParser(
         pipeline=pipe, model=conf["model_path"], regex_manager1=mgr,
         regex_sample=conf["k"], similarity="jaccard", do_self_reflection="True")
@@ -156,15 +190,31 @@ def _parse_partition(idx: int, contents: list, truth: dict, conf: dict, pdir: Pa
     done = set(st["done"])
     ttl = conf["cfg"]["redis"]["claim_ttl_s"]
 
+    # rounds (D6): group i of n belongs to round i*R//n; this job does rounds <= r
+    eids = list(groups_dict.keys())
+    last_round = True
+    if sharing == "rounds":
+        R, r = conf["rounds"], conf["round"]
+        n = len(eids)
+        eids = [e for i, e in enumerate(eids) if i * R // max(n, 1) <= r]
+        last_round = r == R - 1
+        mgr.round = r
+        mgr.sync(before_round=r)                                # templates of earlier rounds
+
     t_loop = time.time()
-    for eid, group in groups_dict.items():
+    for eid in eids:
         if eid in done:
             continue
+        group = groups_dict[eid]
+        if callable(group):                                    # length_exact: load from disk
+            group, gtruth = group()
+            if gtruth:
+                pipe.truth.update({c.replace(",", ""): t for c, t in gtruth.items()})
         logs = ev.get_logs_from_group(group)
         random.seed(group_seed(conf["seed"], logs))            # D1
         parser.current_group = eid
         won = False
-        if live:
+        if sharing == "live":
             mgr.sync()                                         # D2
             ckey = store.key("claim", zlib.crc32(group[0]["EventTemplate"].encode()).__str__()
                              + ":" + str(len(logs[0].split())))
@@ -191,22 +241,22 @@ def _parse_partition(idx: int, contents: list, truth: dict, conf: dict, pdir: Pa
         st["done"].append(eid)
         st["loop_s"] += time.time() - t_loop
         t_loop = time.time()
-        tmp = ckpt.with_suffix(".tmp")
-        with open(tmp, "wb") as f:
-            pickle.dump({
-                "st": st,
-                "parser": {k: v for k, v in parser.__dict__.items()
-                           if k not in ("pipeline", "regex_manager1")},
-                "mgr": {k: getattr(mgr, k) for k in mgr_fields if hasattr(mgr, k)},
-                "csv_size": result_csv.stat().st_size,
-            }, f)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp, ckpt)
-        sync_dir(pdir)
+        if groups is not None and len(done) % 25 == 0:
+            print(f"[{datetime.now():%H:%M:%S}] {len(done)}/{len(groups_dict)} groups, "
+                  f"{parser.stats['llm_calls_first']} first + {parser.stats['llm_calls_retry']} retry",
+                  flush=True)
+        _atomic_write_bytes(ckpt, pickle.dumps({
+            "st": st,
+            "parser": {k: v for k, v in parser.__dict__.items()
+                       if k not in ("pipeline", "regex_manager1")},
+            "mgr": {k: getattr(mgr, k) for k in mgr_fields if hasattr(mgr, k)},
+            "csv_size": result_csv.stat().st_size,
+        }))
 
+    if not last_round:
+        return None
     stats = {
-        "part": idx, "logs": len(contents), "groups": len(groups_dict),
+        "part": idx, "logs": n_logs, "groups": len(groups_dict),
         "llm_calls_first": parser.stats["llm_calls_first"],
         "llm_calls_retry": parser.stats["llm_calls_retry"],
         "oom_fallbacks": len(parser.stats["oom_fallbacks"]),
@@ -248,31 +298,137 @@ def _check_partition(pdir: Path, k: int) -> None:
         (pdir / "parser.log").write_text(f"previous attempt damaged ({msg}); moved to {aside.name}\n")
 
 
+def _write_done(pdir: Path, stats: dict) -> None:
+    _atomic_write_bytes(pdir / "done.json", json.dumps(stats, indent=1).encode())
+
+
+def _predictions(idx: int, rows: list, result_csv: Path):
+    """Yield (LineId, part, regex) for `rows` from a LibreLog result CSV (keyed by content)."""
+    want = {r[1] for r in rows}
+    regex_of = {}
+    csv.field_size_limit(1 << 30)
+    with open(result_csv, newline="", encoding="utf-8") as f:
+        rd = csv.reader(f)
+        next(rd, None)
+        for row in rd:
+            if len(row) >= 3 and row[0] in want:
+                regex_of[row[0]] = row[2]
+    for line_id, content, *_ in rows:
+        yield (int(line_id), idx, regex_of.get(content, ""))
+
+
 def run_partition(idx: int, it, conf: dict):
-    """Spark mapPartitionsWithIndex body: yields (LineId, part, regex)."""
+    """Spark mapPartitionsWithIndex body: yields (LineId, part, regex).
+
+    For rounds runs, rounds before the last only parse and yield nothing.
+    """
     rows = sorted((v for _, v in it), key=lambda r: r[0])   # LineId order, as in serial
     if not rows:
         return
     pdir = Path(conf["out_dir"]) / f"part-{idx:04d}"
     pdir.mkdir(parents=True, exist_ok=True)
     _check_partition(pdir, conf["k"])
-    done_file = pdir / "done.json"
-    if not done_file.exists():
+    if not (pdir / "done.json").exists():
         contents = [r[1] for r in rows]
         truth = {r[1]: r[2] for r in rows} if conf["oracle"] else {}
         with open(pdir / "parser.log", "a") as logf, contextlib.redirect_stdout(logf):
             stats = _parse_partition(idx, contents, truth, conf, pdir)
-        tmp = done_file.with_suffix(".tmp")
-        tmp.write_text(json.dumps(stats, indent=1))
-        sync_file(tmp)
-        os.replace(tmp, done_file)
-        sync_dir(pdir)
-    regex_of = {}
-    with open(pdir / f"{conf['k']}.csv", newline="", encoding="utf-8") as f:
-        r = csv.reader(f)
-        next(r, None)
-        for row in r:
-            if len(row) >= 3:
-                regex_of[row[0]] = row[2]
-    for line_id, content, _ in rows:
-        yield (int(line_id), idx, regex_of.get(content, ""))
+        if stats is None:                 # a round before the last
+            return
+        _write_done(pdir, stats)
+    yield from _predictions(idx, rows, pdir / f"{conf['k']}.csv")
+
+
+# --------------------------------------------------------------------------
+# length_exact (D7): parallel grouping per length bucket, one global LLM loop
+# --------------------------------------------------------------------------
+
+def group_buckets(idx: int, it, conf: dict):
+    """Spark body: group every length bucket of this partition with LibreLog's
+    tree and save the groups to groups/len-NNNN.pkl (once; reused on resume).
+    Yields index rows (EventId, words in first log, length, logs, bucket grouping s)."""
+    from pipeline.librelog_bridge import import_librelog
+    ev = import_librelog()
+    setting = ev.benchmark_settings[conf["system"]]
+    gdir = Path(conf["out_dir"]) / "groups"
+    gdir.mkdir(parents=True, exist_ok=True)
+    by_len = {}
+    for _, (line_id, content, true_t, length) in it:
+        by_len.setdefault(length, []).append((line_id, content, true_t))
+    for length, rows in by_len.items():
+        f = gdir / f"len-{length:04d}.pkl"
+        if not f.exists():
+            rows.sort(key=lambda r: r[0])
+            contents = [r[1] for r in rows]
+            tree = ev.grouping.LogParser(rex=setting["regex"], depth=setting["depth"], st=setting["st"])
+            t = time.time()
+            groups_dict = ev.group_logs_using_parser(tree.parse(contents))
+            dt = time.time() - t
+            truth = {r[1]: r[2] for r in rows} if conf["oracle"] else None
+            index = [(eid, len(g[0]["Content"].split()), length, len(g), dt) for eid, g in groups_dict.items()]
+            payload = {"index": index, "groups": {
+                eid: (g, {r["Content"]: truth[r["Content"]] for r in g} if truth else None)
+                for eid, g in groups_dict.items()}}
+            _atomic_write_bytes(f, pickle.dumps(payload, protocol=pickle.HIGHEST_PROTOCOL))
+            del payload, groups_dict, contents
+        else:
+            with open(f, "rb") as fh:
+                index = pickle.load(fh)["index"]
+        yield from index
+
+
+class BucketGroups:
+    """Ordered {EventId: loader} over the saved bucket files, with a small cache."""
+
+    def __init__(self, gdir: Path, index: list, cache: int = 2):
+        self.gdir, self.cache, self.loaded = gdir, cache, OrderedDict()
+        # serial: groupby(EventId) gives EventId order, then a stable sort by
+        # the word count of each group's first log (sort_dict_by_content_length)
+        index = sorted(index, key=lambda r: (r[1], r[0]))
+        self.order = OrderedDict((eid, length) for eid, _, length, *_ in index)
+
+    def _bucket(self, length):
+        if length not in self.loaded:
+            with open(self.gdir / f"len-{length:04d}.pkl", "rb") as f:
+                self.loaded[length] = pickle.load(f)["groups"]
+            while len(self.loaded) > self.cache:
+                self.loaded.popitem(last=False)
+        self.loaded.move_to_end(length)
+        return self.loaded[length]
+
+    def keys(self):
+        return self.order.keys()
+
+    def __len__(self):
+        return len(self.order)
+
+    def __getitem__(self, eid):
+        length = self.order[eid]
+        return lambda: self._bucket(length)[eid]
+
+
+def run_exact_loop(conf: dict, index: list) -> dict:
+    """Driver side of length_exact: the global LLM loop over all groups."""
+    out = Path(conf["out_dir"])
+    pdir = out / "part-0000"
+    pdir.mkdir(parents=True, exist_ok=True)
+    _check_partition(pdir, conf["k"])
+    done_file = pdir / "done.json"
+    if done_file.exists():
+        return json.loads(done_file.read_text())
+    groups = BucketGroups(out / "groups", index)
+    bucket_s = {}
+    for _, _, length, _, dt in index:
+        bucket_s[length] = dt
+    with open(pdir / "parser.log", "a") as logf, contextlib.redirect_stdout(logf):
+        stats = _parse_partition(0, None, None, conf, pdir, groups=groups,
+                                 n_logs=sum(r[3] for r in index),
+                                 grouping_s=sum(bucket_s.values()))
+    _write_done(pdir, stats)
+    return stats
+
+
+def exact_predictions(idx: int, it, conf: dict):
+    rows = sorted((v for _, v in it), key=lambda r: r[0])
+    if rows:
+        yield from _predictions(idx, rows, Path(conf["out_dir"]) / "part-0000" / f"{conf['k']}.csv")
