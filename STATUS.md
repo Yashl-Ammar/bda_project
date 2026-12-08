@@ -61,6 +61,8 @@ If we fall behind, we cut, in this order: `lsh_private` and `length_exact` with 
   2. Of those, choose the one with the fewest total LLM calls (first + retry).
   3. If several are within 5% of the fewest calls, prefer the plan's full design `lsh_live_rec`,
      then `length_live_rec` (simplest), then the others.
+  Preference (not a decision): `lsh_live_rec` is the system we proposed, so we hope it qualifies.
+  The rule above stays as written either way.
 
 ## Key results so far
 - Length-based splitting loses nothing: `length_private` = `single_private` on all 6 datasets.
