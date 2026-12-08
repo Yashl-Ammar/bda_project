@@ -28,7 +28,6 @@ import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from pyspark import StorageLevel  # noqa: E402
 from pyspark.sql import functions as F  # noqa: E402
 
 from pipeline.config import git_commit, load_config  # noqa: E402
@@ -63,7 +62,9 @@ def main() -> int:
         if not todo and not need_ref:
             print(f"{system}: all rows done, skipping", flush=True)
             continue
-        df = load_logs(spark, cfg, system).persist(StorageLevel.MEMORY_AND_DISK)
+        # not cached: caching every log's token list overflowed the driver heap on
+        # Spark (16M logs); re-reading the Parquet per row of the report is cheap
+        df = load_logs(spark, cfg, system)
         rows = []
         if need_ref:
             t = time.time()
@@ -81,7 +82,6 @@ def main() -> int:
             print(f"{system:10s} {m:12s} P={P:2d}  split {q['template_split_rate']:.3f} "
                   f"({q['split_templates']}/{q['templates']})  extra pairs {q['extra_template_part_pairs']:6d}  "
                   f"balance_cap {q['balance_cap']:.2f}  [{row['seconds']}s]", flush=True)
-        df.unpersist()
         new = pd.DataFrame(rows)
         new["params"] = str(prm)
         new["commit"] = git_commit()
