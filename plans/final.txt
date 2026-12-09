@@ -4,9 +4,9 @@
 # come first; the 6 accuracy datasets (already in llm-main with the same code and settings) come
 # last and can be dropped if time runs short.
 # Cores = partitions processed at the same time (P stays 8, so results do not depend on it).
-# HDFS at 8 cores ran out of RAM (2026-12-09 13:24: ~1.3 GB per worker), so the large datasets use
+# HDFS ran out of RAM at 8 and at 4 cores (2026-12-09: ~1.7 GB per Python worker + 3.6 GB JVM), so the large datasets use
 # fewer: C_BIG (BGL, HDFS) and C_HUGE (Spark, Thunderbird, 16M logs) are filled in by
-# runs/start_final_when_ready.sh from the HDFS memory check at 4 cores.
+# runs/start_final_when_ready.sh from the HDFS memory check at 2 cores (2, or 1 if tight).
 Hadoop --methods length_live length_live_rec lsh_live lsh_live_rec --P 8 --cores 8 --driver-memory 3g --run final
 HealthApp --methods length_live length_live_rec lsh_live lsh_live_rec --P 8 --cores 8 --driver-memory 3g --run final
 OpenStack --methods length_live length_live_rec lsh_live lsh_live_rec --P 8 --cores 8 --driver-memory 3g --run final
