@@ -1,5 +1,6 @@
+# Cores 2: HDFS ran out of RAM at 8 and 4 cores (2026-12-09); P stays 8.
 # Part A (large): oracle call counting on BGL, HDFS, Spark, Thunderbird.
 # Memory check first (one method on HDFS), then the rest. P = 8 on 8 cores.
 # Run only when nothing else heavy is running (each worker holds ~1/8 of a 4-17M-log dataset).
-HDFS --methods length_live --oracle --P 8 --cores 8 --driver-memory 3g --run oracle-main
-BGL HDFS Spark Thunderbird --methods single_private length_exact length_private length_live hash_private hash_live random_split_live lsh_private lsh_rounds lsh_live single_private_rec length_private_rec length_live_rec hash_private_rec hash_live_rec lsh_live_rec --oracle --P 8 --cores 8 --driver-memory 3g --run oracle-main
+HDFS --methods length_live --oracle --P 8 --cores 2 --driver-memory 3g --run oracle-main
+BGL HDFS Spark Thunderbird --methods single_private length_exact length_private length_live hash_private hash_live random_split_live lsh_private lsh_rounds lsh_live single_private_rec length_private_rec length_live_rec hash_private_rec hash_live_rec lsh_live_rec --oracle --P 8 --cores 2 --driver-memory 3g --run oracle-main
