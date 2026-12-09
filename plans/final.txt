@@ -15,9 +15,15 @@ HDFS --methods length_live length_live_rec lsh_live lsh_live_rec --P 8 --cores C
 Mac --methods length_live length_live_rec lsh_live lsh_live_rec --P 8 --cores 8 --driver-memory 3g --run final
 Spark --methods length_live length_live_rec lsh_live lsh_live_rec --P 8 --cores C_HUGE --driver-memory 3g --run final
 Thunderbird --methods length_live length_live_rec lsh_live lsh_live_rec --P 8 --cores C_HUGE --driver-memory 3g --run final
-Apache --methods length_live length_live_rec lsh_live lsh_live_rec --P 8 --cores 8 --driver-memory 3g --run final
-Zookeeper --methods length_live length_live_rec lsh_live lsh_live_rec --P 8 --cores 8 --driver-memory 3g --run final
-Linux --methods length_live length_live_rec lsh_live lsh_live_rec --P 8 --cores 8 --driver-memory 3g --run final
-Proxifier --methods length_live length_live_rec lsh_live lsh_live_rec --P 8 --cores 8 --driver-memory 3g --run final
-OpenSSH --methods length_live length_live_rec lsh_live lsh_live_rec --P 8 --cores 8 --driver-memory 3g --run final
-HPC --methods length_live length_live_rec lsh_live lsh_live_rec --P 8 --cores 8 --driver-memory 3g --run final
+# skipped (user 2026-12-09): results reused from llm-main, same code and settings
+# Apache --methods length_live length_live_rec lsh_live lsh_live_rec --P 8 --cores 8 --driver-memory 3g --run final
+# skipped (user 2026-12-09): results reused from llm-main, same code and settings
+# Zookeeper --methods length_live length_live_rec lsh_live lsh_live_rec --P 8 --cores 8 --driver-memory 3g --run final
+# skipped (user 2026-12-09): results reused from llm-main, same code and settings
+# Linux --methods length_live length_live_rec lsh_live lsh_live_rec --P 8 --cores 8 --driver-memory 3g --run final
+# skipped (user 2026-12-09): results reused from llm-main, same code and settings
+# Proxifier --methods length_live length_live_rec lsh_live lsh_live_rec --P 8 --cores 8 --driver-memory 3g --run final
+# skipped (user 2026-12-09): results reused from llm-main, same code and settings
+# OpenSSH --methods length_live length_live_rec lsh_live lsh_live_rec --P 8 --cores 8 --driver-memory 3g --run final
+# skipped (user 2026-12-09): results reused from llm-main, same code and settings
+# HPC --methods length_live length_live_rec lsh_live lsh_live_rec --P 8 --cores 8 --driver-memory 3g --run final

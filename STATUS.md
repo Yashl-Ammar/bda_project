@@ -1,6 +1,6 @@
 # Project status
 
-**Last updated:** Wed 2026-12-09 13:45 · **Deadline:** Sun 2026-12-13 (night)
+**Last updated:** Wed 2026-12-09 23:00
 
 ## In one sentence
 We run the LibreLog log parser on several Spark workers at once and test whether
@@ -17,6 +17,13 @@ without hurting accuracy.
 | Report | ⬜ not started (tables/figures script `scripts/make_report.py` is ready) |
 
 ## Running right now
+**Wed 23:00:** second power cut (~17:13 to 22:47) cost ~5.5 h; final runs restarted from checkpoints.
+Final runs now cover the **8 datasets not in the real-LLM column**; the 6 accuracy datasets reuse
+their `llm-main` results (same code and settings; user 2026-12-09). Done: Hadoop, HealthApp,
+OpenStack, HDFS (both systems), BGL (`length_live`). Left: Mac, Spark, Thunderbird, BGL `lsh_live`
+(~15-18 h, about Thu afternoon). Then oracle call counts.
+D8 (16:14): equivalent linear-time `parse` (LibreLog's memory-hit loop is O(n²) and stalled BGL `lsh_live`).
+
 **Final runs started 13:39** (`plans/final-run.txt`, log `runs/experiments-final.log`): `length_live(_rec)` and `lsh_live(_rec)` on all 14.
 Memory: HDFS ran out of RAM with 8 and 4 workers at once (~1.7 GB per worker + 3.6 GB Spark JVM), so BGL/HDFS run 2 at a time and Spark/Thunderbird 1 at a time (still P = 8 partitions, same results). Oracle HDFS at 2 cores: 9 min per run.
 **Real-LLM column complete (13:23):** all 10 configurations on all 6 datasets. `length_exact` = `single_private` exactly on all 6 (correctness check passed). Power cut 10:42-11:12 cost ~35 min; everything resumed from checkpoints.
