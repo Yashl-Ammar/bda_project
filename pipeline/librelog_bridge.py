@@ -104,3 +104,42 @@ class OraclePipeline:
             self.misses += 1
             template = logs[0]
         return [{"generated_text": prompt + "`" + template + "`"}]
+
+
+def fast_parse(self, groups_from_parser, logs):
+    """Drop-in replacement for LibreLog's LogParser.parse (llama_parser.py:610), same output.
+
+    LibreLog's memory-hit loop calls logs.remove(log) and remove_first_matching_item for every
+    log that matches a stored template: two O(n) list scans per log, so O(n^2) per group. That
+    is harmless in serial LibreLog, where large groups rarely match memory, but with shared
+    templates a partition's whole multi-million-log group can match templates that another
+    partition published (BGL lsh_live stalled for 50+ min on one group, 2026-12-09).
+
+    Equivalence: the regex manager does not change during the loop (it is only synced
+    between groups), and matching depends only on the log text, so every occurrence of a
+    matched text is matched. The original therefore removes ALL occurrences of matched texts
+    from `logs` and ALL group entries whose Content is a matched text (the group's Contents
+    are exactly `logs`), and appends [log, "0", regex] in reversed log order. This does the
+    same with one pass, a per-text cache and in-place filtering. DEVIATIONS.md D8.
+    """
+    import re
+    from datetime import datetime
+    res_list = []
+    start_time = datetime.now()
+    if self.check_pre_logs(log_list=logs, dic=False):
+        res_list = self.store_regx_for_logs(res_list, groups_from_parser,
+                                            re.escape(logs[0]).replace("\\ ", " "))
+    else:
+        match = {}
+        for log in logs[::-1]:
+            if log not in match:
+                match[log] = self.regex_manager1.find_matched_regex_template(log)
+            if match[log]:
+                res_list.append([log, "0", match[log]])
+        logs[:] = [log for log in logs if not match[log]]
+        groups_from_parser[:] = [g for g in groups_from_parser if not match.get(g["Content"])]
+        if logs:
+            log_regex = self.generate_log_template_using_pipeline(log_list=logs)
+            res_list = self.store_regx_for_logs(res_list, groups_from_parser, log_regex)
+    self.total_time += (datetime.now() - start_time).total_seconds()
+    return res_list

@@ -133,7 +133,8 @@ def _parse_partition(idx: int, contents, truth: dict, conf: dict, pdir: Path,
     on `contents`. Returns the partition's stats, or None if a round of a
     rounds run ended before the partition's last group.
     """
-    from pipeline.librelog_bridge import OraclePipeline, ServerPipeline, import_librelog
+    import types
+    from pipeline.librelog_bridge import OraclePipeline, ServerPipeline, fast_parse, import_librelog
     ev = import_librelog()
     sharing = conf["sharing"]
     shared = sharing in ("live", "rounds")
@@ -166,6 +167,7 @@ def _parse_partition(idx: int, contents, truth: dict, conf: dict, pdir: Path,
     parser = ev.llama_parser.LogParser(
         pipeline=pipe, model=conf["model_path"], regex_manager1=mgr,
         regex_sample=conf["k"], similarity="jaccard", do_self_reflection="True")
+    parser.parse = types.MethodType(fast_parse, parser)        # D8: same output, linear time
     pipe.parser = parser
 
     result_csv = pdir / f"{conf['k']}.csv"
@@ -248,7 +250,7 @@ def _parse_partition(idx: int, contents, truth: dict, conf: dict, pdir: Path,
         _atomic_write_bytes(ckpt, pickle.dumps({
             "st": st,
             "parser": {k: v for k, v in parser.__dict__.items()
-                       if k not in ("pipeline", "regex_manager1")},
+                       if k not in ("pipeline", "regex_manager1", "parse")},
             "mgr": {k: getattr(mgr, k) for k in mgr_fields if hasattr(mgr, k)},
             "csv_size": result_csv.stat().st_size,
         }))
