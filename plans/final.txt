@@ -1,20 +1,23 @@
 # Final runs (STATUS.md, option B, user 2026-12-09): the rule winner length_live_rec and the
-# proposed design lsh_live_rec, real LLM, P = 8, on all 14 datasets. One dataset per line, so a
-# failure on one dataset does not block the others. The 8 datasets without real-LLM results come
-# first (largest memory last); the 6 accuracy datasets (already in llm-main with the same code and
-# settings) come last and can be dropped if time runs short.
-# CORES is replaced by runs/start_final_when_ready.sh (8, or 4 if the HDFS memory check was tight).
-Hadoop --methods length_live length_live_rec lsh_live lsh_live_rec --P 8 --cores CORES --driver-memory 3g --run final
-HealthApp --methods length_live length_live_rec lsh_live lsh_live_rec --P 8 --cores CORES --driver-memory 3g --run final
-OpenStack --methods length_live length_live_rec lsh_live lsh_live_rec --P 8 --cores CORES --driver-memory 3g --run final
-BGL --methods length_live length_live_rec lsh_live lsh_live_rec --P 8 --cores CORES --driver-memory 3g --run final
-HDFS --methods length_live length_live_rec lsh_live lsh_live_rec --P 8 --cores CORES --driver-memory 3g --run final
-Mac --methods length_live length_live_rec lsh_live lsh_live_rec --P 8 --cores CORES --driver-memory 3g --run final
-Spark --methods length_live length_live_rec lsh_live lsh_live_rec --P 8 --cores CORES --driver-memory 3g --run final
-Thunderbird --methods length_live length_live_rec lsh_live lsh_live_rec --P 8 --cores CORES --driver-memory 3g --run final
-Apache --methods length_live length_live_rec lsh_live lsh_live_rec --P 8 --cores CORES --driver-memory 3g --run final
-Zookeeper --methods length_live length_live_rec lsh_live lsh_live_rec --P 8 --cores CORES --driver-memory 3g --run final
-Linux --methods length_live length_live_rec lsh_live lsh_live_rec --P 8 --cores CORES --driver-memory 3g --run final
-Proxifier --methods length_live length_live_rec lsh_live lsh_live_rec --P 8 --cores CORES --driver-memory 3g --run final
-OpenSSH --methods length_live length_live_rec lsh_live lsh_live_rec --P 8 --cores CORES --driver-memory 3g --run final
-HPC --methods length_live length_live_rec lsh_live lsh_live_rec --P 8 --cores CORES --driver-memory 3g --run final
+# proposed design lsh_live_rec, real LLM, P = 8 partitions, on all 14 datasets. One dataset per line,
+# so a failure on one dataset does not block the others. The 8 datasets without real-LLM results
+# come first; the 6 accuracy datasets (already in llm-main with the same code and settings) come
+# last and can be dropped if time runs short.
+# Cores = partitions processed at the same time (P stays 8, so results do not depend on it).
+# HDFS at 8 cores ran out of RAM (2026-12-09 13:24: ~1.3 GB per worker), so the large datasets use
+# fewer: C_BIG (BGL, HDFS) and C_HUGE (Spark, Thunderbird, 16M logs) are filled in by
+# runs/start_final_when_ready.sh from the HDFS memory check at 4 cores.
+Hadoop --methods length_live length_live_rec lsh_live lsh_live_rec --P 8 --cores 8 --driver-memory 3g --run final
+HealthApp --methods length_live length_live_rec lsh_live lsh_live_rec --P 8 --cores 8 --driver-memory 3g --run final
+OpenStack --methods length_live length_live_rec lsh_live lsh_live_rec --P 8 --cores 8 --driver-memory 3g --run final
+BGL --methods length_live length_live_rec lsh_live lsh_live_rec --P 8 --cores C_BIG --driver-memory 3g --run final
+HDFS --methods length_live length_live_rec lsh_live lsh_live_rec --P 8 --cores C_BIG --driver-memory 3g --run final
+Mac --methods length_live length_live_rec lsh_live lsh_live_rec --P 8 --cores 8 --driver-memory 3g --run final
+Spark --methods length_live length_live_rec lsh_live lsh_live_rec --P 8 --cores C_HUGE --driver-memory 3g --run final
+Thunderbird --methods length_live length_live_rec lsh_live lsh_live_rec --P 8 --cores C_HUGE --driver-memory 3g --run final
+Apache --methods length_live length_live_rec lsh_live lsh_live_rec --P 8 --cores 8 --driver-memory 3g --run final
+Zookeeper --methods length_live length_live_rec lsh_live lsh_live_rec --P 8 --cores 8 --driver-memory 3g --run final
+Linux --methods length_live length_live_rec lsh_live lsh_live_rec --P 8 --cores 8 --driver-memory 3g --run final
+Proxifier --methods length_live length_live_rec lsh_live lsh_live_rec --P 8 --cores 8 --driver-memory 3g --run final
+OpenSSH --methods length_live length_live_rec lsh_live lsh_live_rec --P 8 --cores 8 --driver-memory 3g --run final
+HPC --methods length_live length_live_rec lsh_live lsh_live_rec --P 8 --cores 8 --driver-memory 3g --run final
