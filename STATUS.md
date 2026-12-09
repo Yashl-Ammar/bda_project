@@ -68,6 +68,19 @@ If we fall behind, we cut, in this order: `lsh_private` and `length_exact` with 
   after the real-LLM results are in (user, 2026-12-08). Plan default: LLM calls headline, time secondary.
 - [ ] To check: group-level comparison of serial vs `length_live` on HPC (which groups skipped the LLM thanks to shared templates).
 
+### Candidate results (real LLM, 6 datasets, finished Wed 08:52)
+| Candidate | mean GA | mean FGA | total calls | conflicts |
+|---|---|---|---|---|
+| length_live_rec | **83.85** | **74.18** | **1237** | 27 |
+| lsh_live_rec | 80.81 (−3.0) | 73.50 (−0.7) | 1300 (+5.1%) | 28 |
+| random_split_live_rec | 80.37 (−3.5) | 71.60 (−2.6) | 1473 (+19%) | 40 |
+| lsh_rounds_rec | 72.83 (−11.0) | 72.73 (−1.5) | 1315 (+6.3%) | 29 |
+| (single_private, reference) | 83.86 | 72.83 | 1302 | 29 |
+
+**Rule outcome: `length_live_rec`** (the only candidate within 1.0 point of the best GA and FGA).
+`lsh_live_rec`'s GA gap comes from one dataset, Proxifier (51.0 vs 69.2); on the other 5 its GA is identical.
+Final choice still to be confirmed by the user.
+
 ## Key results so far
 - Length-based splitting loses nothing: `length_private` = `single_private` on all 6 datasets.
 - Sharing helps: HPC `length_live` 225+132 vs 259+162 calls (−15%), 1.6× faster.
