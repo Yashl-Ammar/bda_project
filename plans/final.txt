@@ -1,7 +1,20 @@
 # Final runs (STATUS.md, option B, user 2026-12-09): the rule winner length_live_rec and the
-# proposed design lsh_live_rec, real LLM, P = 8, on all 14 datasets. Both methods per dataset,
-# so each dataset is complete before the next starts. The 8 datasets without real-LLM results
-# come first; the 6 accuracy datasets (already in llm-main with the same code and settings)
-# come last and can be dropped if time runs short.
-Hadoop HealthApp OpenStack BGL HDFS Spark Mac Thunderbird --methods length_live length_live_rec lsh_live lsh_live_rec --P 8 --cores 8 --driver-memory 3g --run final
-Apache Zookeeper Linux Proxifier OpenSSH HPC --methods length_live length_live_rec lsh_live lsh_live_rec --P 8 --cores 8 --driver-memory 3g --run final
+# proposed design lsh_live_rec, real LLM, P = 8, on all 14 datasets. One dataset per line, so a
+# failure on one dataset does not block the others. The 8 datasets without real-LLM results come
+# first (largest memory last); the 6 accuracy datasets (already in llm-main with the same code and
+# settings) come last and can be dropped if time runs short.
+# CORES is replaced by runs/start_final_when_ready.sh (8, or 4 if the HDFS memory check was tight).
+Hadoop --methods length_live length_live_rec lsh_live lsh_live_rec --P 8 --cores CORES --driver-memory 3g --run final
+HealthApp --methods length_live length_live_rec lsh_live lsh_live_rec --P 8 --cores CORES --driver-memory 3g --run final
+OpenStack --methods length_live length_live_rec lsh_live lsh_live_rec --P 8 --cores CORES --driver-memory 3g --run final
+BGL --methods length_live length_live_rec lsh_live lsh_live_rec --P 8 --cores CORES --driver-memory 3g --run final
+HDFS --methods length_live length_live_rec lsh_live lsh_live_rec --P 8 --cores CORES --driver-memory 3g --run final
+Mac --methods length_live length_live_rec lsh_live lsh_live_rec --P 8 --cores CORES --driver-memory 3g --run final
+Spark --methods length_live length_live_rec lsh_live lsh_live_rec --P 8 --cores CORES --driver-memory 3g --run final
+Thunderbird --methods length_live length_live_rec lsh_live lsh_live_rec --P 8 --cores CORES --driver-memory 3g --run final
+Apache --methods length_live length_live_rec lsh_live lsh_live_rec --P 8 --cores CORES --driver-memory 3g --run final
+Zookeeper --methods length_live length_live_rec lsh_live lsh_live_rec --P 8 --cores CORES --driver-memory 3g --run final
+Linux --methods length_live length_live_rec lsh_live lsh_live_rec --P 8 --cores CORES --driver-memory 3g --run final
+Proxifier --methods length_live length_live_rec lsh_live lsh_live_rec --P 8 --cores CORES --driver-memory 3g --run final
+OpenSSH --methods length_live length_live_rec lsh_live lsh_live_rec --P 8 --cores CORES --driver-memory 3g --run final
+HPC --methods length_live length_live_rec lsh_live lsh_live_rec --P 8 --cores CORES --driver-memory 3g --run final

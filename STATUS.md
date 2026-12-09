@@ -1,6 +1,6 @@
 # Project status
 
-**Last updated:** Tue 2026-12-08 22:45 · **Deadline:** Sun 2026-12-13 (night)
+**Last updated:** Wed 2026-12-09 10:40 · **Deadline:** Sun 2026-12-13 (night)
 
 ## In one sentence
 We run the LibreLog log parser on several Spark workers at once and test whether
@@ -17,6 +17,11 @@ without hurting accuracy.
 | Report | ⬜ not started (tables/figures script `scripts/make_report.py` is ready) |
 
 ## Running right now
+**Chain (all automatic, Wed 2026-12-09):** real-LLM line 5 (OpenSSH, HPC) → HDFS memory check (oracle) →
+**final runs** start by themselves (`runs/start_final_when_ready.sh`): `length_live_rec` and `lsh_live_rec`
+on all 14 datasets, 8 cores if the check left ≥ 2 GB RAM free, else 4 cores. Log: `runs/experiments-final.log`.
+
+### Before (Tue)
 Real-LLM accuracy, hash methods: **Proxifier `hash_private`** (started 22:27).
 Log: `runs/experiments-llm.log`. Runs by itself, resumes after any crash.
 
