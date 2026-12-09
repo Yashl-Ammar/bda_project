@@ -15,7 +15,7 @@ cd "$(dirname "$0")/.."
 PLAN="${1:?usage: experiments.sh <plan file>}"
 PASSES="${PASSES:-5}"
 PY=.venv/bin/python
-LOG_DIR=runs/experiments
+LOG_DIR="runs/experiments/$(basename "$PLAN" .txt)"   # one folder per plan
 mkdir -p "$LOG_DIR"
 log() { echo "[$(date '+%F %T')] $*"; }
 

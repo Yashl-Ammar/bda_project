@@ -1,0 +1,4 @@
+# Memory and time check before the large runs: one oracle run on HDFS (11.2M logs) at P = 8,
+# with the LLM server loaded (as in the final runs). Peak RSS of the driver in line1.time,
+# system-wide free RAM in mem.log. Same run name as the large oracle plan, so it is reused there.
+HDFS --methods length_live --oracle --P 8 --cores 8 --driver-memory 3g --run oracle-main
