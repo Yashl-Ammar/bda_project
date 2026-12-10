@@ -1,6 +1,6 @@
 # Project status
 
-**Last updated:** Wed 2026-12-09 23:00
+**Last updated:** Thu 2026-12-10 07:05
 
 ## In one sentence
 We run the LibreLog log parser on several Spark workers at once and test whether
@@ -17,6 +17,11 @@ without hurting accuracy.
 | Report | ⬜ not started (tables/figures script `scripts/make_report.py` is ready) |
 
 ## Running right now
+**Thu 07:05:** final runs done for 7 of 8 datasets (Hadoop, HealthApp, OpenStack, BGL, HDFS, Mac, Spark);
+**Thunderbird** running (1 worker at a time, ~3-5 h). The **oracle call counts start automatically**
+afterwards (`plans/oracle-all.txt`, log `runs/experiments-oracle.log`): all configurations on the 10
+small/medium datasets, then the 4 large ones, then the P sweep, repeats, and length_exact on large data.
+
 **Wed 23:00:** second power cut (~17:13 to 22:47) cost ~5.5 h; final runs restarted from checkpoints.
 Final runs now cover the **8 datasets not in the real-LLM column**; the 6 accuracy datasets reuse
 their `llm-main` results (same code and settings; user 2026-12-09). Done: Hadoop, HealthApp,
