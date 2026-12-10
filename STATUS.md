@@ -1,6 +1,6 @@
 # Project status
 
-**Last updated:** Thu 2026-12-10 07:05
+**Last updated:** Thu 2026-12-10 11:30
 
 ## In one sentence
 We run the LibreLog log parser on several Spark workers at once and test whether
@@ -17,6 +17,11 @@ without hurting accuracy.
 | Report | ⬜ not started (tables/figures script `scripts/make_report.py` is ready) |
 
 ## Running right now
+**Thu 11:13: FINAL RUNS COMPLETE** (8 datasets × `length_live_rec` and `lsh_live_rec`; table and notes in
+`results/parallel/NOTES.md`). `length_live_rec` matches or beats serial LibreLog on all 8 (HDFS GA 82→100,
+Thunderbird GA 66→83). LLM server stopped (oracle needs no GPU).
+**Oracle call counts running** since 11:13 (`plans/oracle-all.txt`, log `runs/experiments-oracle.log`).
+
 **Thu 07:05:** final runs done for 7 of 8 datasets (Hadoop, HealthApp, OpenStack, BGL, HDFS, Mac, Spark);
 **Thunderbird** running (1 worker at a time, ~3-5 h). The **oracle call counts start automatically**
 afterwards (`plans/oracle-all.txt`, log `runs/experiments-oracle.log`): all configurations on the 10
