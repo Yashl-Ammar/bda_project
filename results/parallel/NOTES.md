@@ -32,3 +32,26 @@ Code: `pipeline/parallel.py`, `scripts/run_parallel.py`. Changes to LibreLog: `D
   - length_live equals them on Apache, Zookeeper, Linux and Proxifier. It saves calls on OpenSSH (39 vs 40 first calls) and on HPC (225 + 132 vs 259 + 162, i.e. −15% calls and 1.6× faster), with FGA 67.0 vs 64.6.
 - **Seed sensitivity:** single_private (D1 per-group seeding) makes serial's exact calls, but some scores differ from serial (Linux GA 79.6 vs 93.6; Proxifier PA 48.0 vs 0.0). Only the sample drawn for a few large groups changed. Parallel methods are therefore compared with single_private, not with serial.
 - **Line 2 (hash):** hash_private makes 3–7× the calls of single_private (Linux 1647 + 1336 vs 320 + 205). hash_live cuts that by about 2/3 on Apache and Zookeeper, and raises Zookeeper GA from 83.3 to 98.6.
+
+## parallel_final.csv (final runs, real LLM, finished 2026-12-10 11:13)
+
+- **What:** the two final systems on the 8 datasets that are not in the real-LLM accuracy set: `length_live_rec` (chosen by the pre-set rule in `STATUS.md`) and `lsh_live_rec` (the proposed full design, run as well by decision of the user, 2026-12-09). The 6 accuracy datasets use their `llm-main` rows (same code and settings).
+- **Command:** `bash scripts/experiments.sh plans/final-run.txt` (one dataset per line). P = 8 partitions everywhere; partitions processed at once ("cores"): 8 for Hadoop, HealthApp, OpenStack, Mac; 2 for BGL and HDFS; 1 for Spark and Thunderbird. HDFS ran out of RAM with 8 and 4 cores (~1.7 GB per Python worker + 3.6 GB Spark JVM, 12 GB WSL), see `plans/memcheck-hdfs.txt` and `runs/experiments-memcheck.log`. Cores do not change results (same partitions), only time.
+- **Code:** commits from `8f3ed97` (2026-12-09); from 16:14 with D8 (`fast_parse`, identical output, `DEVIATIONS.md`). Hadoop, HealthApp, OpenStack, BGL `length_live` and HDFS ran before D8.
+- **Interruptions:** power cut 2026-12-09 ~17:13 to 22:47 (Mac `length_live` resumed from checkpoints, so its wall time is not clean); BGL `lsh_live` was stopped once at 16:14 (O(n²) stall, see D8) and rerun.
+- **Wall time** is end to end for the base run (grouping + LLM + scoring) on one RTX 3070 shared by all partitions; `_rec` adds about 1-2 min. Serial times are from `results/serial/`.
+
+| Dataset | Serial calls | Serial GA / FGA | Serial min | length_live calls | min | length_live_rec GA / FGA | lsh_live calls | min | lsh_live_rec GA / FGA |
+|---|---|---|---|---|---|---|---|---|---|
+| Hadoop | 230+153 | 93.3 / 92.3 | 14 | 230+147 | 15 | 94.9 / 92.3 | 238+163 | 16 | 91.8 / 91.7 |
+| HealthApp | 123+59 | 99.1 / 92.9 | 38 | 123+57 | 6 | 99.1 / 94.4 | 129+64 | 4 | 86.2 / 93.8 |
+| OpenStack | 2622+32 | 80.1 / 62.5 | 46 | 2622+35 | 31 | 80.1 / 62.5 | 566+36 | 11 | 37.6 / 60.0 |
+| BGL | 304+178 | 91.0 / 78.7 | 22 | 303+180 | 14 | 91.0 / 78.2 | 304+183 | 15 | 91.0 / 78.2 |
+| HDFS | 46+21 | 82.3 / 87.0 | 45 | 46+23 | 12 | 100.0 / 93.3 | 46+23 | 13 | 100.0 / 93.3 |
+| Mac | 901+1135 | 80.2 / 77.5 | 222 | 902+1126 | 125 | 80.6 / 79.1 | 902+1126 | 210 | 80.6 / 79.1 |
+| Spark | 227+157 | 88.4 / 81.5 | 79 | 226+151 | 53 | 88.6 / 85.1 | 230+152 | 55 | 88.5 / 84.5 |
+| Thunderbird | 1284+705 | 65.9 / 84.7 | 186 | 1277+708 | 133 | 82.6 / 85.9 | 1289+715 | 136 | 82.7 / 85.8 |
+
+- `length_live_rec` matches or beats serial LibreLog on GA and FGA on all 8 datasets except BGL FGA (−0.5), with the same LLM calls (±1%). Largest gains: HDFS GA 82.3 → 100.0, Thunderbird GA 65.9 → 82.6, Spark FGA 81.5 → 85.1.
+- `lsh_live_rec` equals `length_live_rec` on the large datasets (BGL, HDFS, Mac, Spark, Thunderbird within 0.6 points) but loses GA on Hadoop (−3.1), HealthApp (−12.9) and OpenStack (−42.5): LSH cuts length buckets, the grouping tree then forms different groups (OpenStack: far fewer groups, 4.6× fewer calls, mixed events).
+- Wall time: both systems are 1.0–6.6× faster than serial, but LSH is not faster than length partitioning where splitting should help (BGL, HDFS, Spark: 2–9% slower). With 1–2 partitions running at once (RAM) and one GPU, balance does not matter. Where LSH is faster (OpenStack, HealthApp) it made fewer LLM calls at an accuracy cost.
