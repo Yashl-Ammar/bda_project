@@ -1,0 +1,22 @@
+# Oracle call counts (Stage 8, part A), run after the final runs (STATUS.md). Ground-truth stand-in
+# LLM, no GPU. Order = priority. P = 8 everywhere except the P sweep. Cores (partitions processed
+# at once) are limited by RAM: medium datasets 8; BGL/HDFS 2; Spark/Thunderbird 1 (HDFS ran out of
+# RAM at 4 and 8 cores, 2026-12-09). length_exact on the 4 large datasets is last and separate: it
+# holds whole length buckets in the driver, the riskiest for memory, and a crash must not block the rest.
+# 1. all configurations on the 10 small and medium datasets
+Apache Zookeeper Linux Proxifier OpenSSH HPC Hadoop HealthApp OpenStack Mac --methods length_exact single_private length_private length_live hash_private hash_live random_split_live lsh_private lsh_rounds lsh_live single_private_rec length_private_rec length_live_rec hash_private_rec hash_live_rec lsh_live_rec --oracle --P 8 --cores 8 --driver-memory 3g --run oracle-main
+# 2. all configurations except length_exact on the 4 large datasets, one dataset per line
+BGL --methods single_private length_private length_live hash_private hash_live random_split_live lsh_private lsh_rounds lsh_live single_private_rec length_private_rec length_live_rec hash_private_rec hash_live_rec lsh_live_rec --oracle --P 8 --cores 2 --driver-memory 3g --run oracle-main
+HDFS --methods single_private length_private length_live hash_private hash_live random_split_live lsh_private lsh_rounds lsh_live single_private_rec length_private_rec length_live_rec hash_private_rec hash_live_rec lsh_live_rec --oracle --P 8 --cores 2 --driver-memory 3g --run oracle-main
+Spark --methods single_private length_private length_live hash_private hash_live random_split_live lsh_private lsh_rounds lsh_live single_private_rec length_private_rec length_live_rec hash_private_rec hash_live_rec lsh_live_rec --oracle --P 8 --cores 1 --driver-memory 3g --run oracle-main
+Thunderbird --methods single_private length_private length_live hash_private hash_live random_split_live lsh_private lsh_rounds lsh_live single_private_rec length_private_rec length_live_rec hash_private_rec hash_live_rec lsh_live_rec --oracle --P 8 --cores 1 --driver-memory 3g --run oracle-main
+# 3. P sweep (2, 4, 12 partitions) on the 10 small and medium datasets
+Apache Zookeeper Linux Proxifier OpenSSH HPC Hadoop HealthApp OpenStack Mac --methods length_private length_live hash_private hash_live lsh_private lsh_live --oracle --P 2 4 12 --cores 8 --driver-memory 3g --run oracle-main
+# 4. repeats of the live-sharing methods (claim timing varies between runs)
+Apache Zookeeper Linux Proxifier OpenSSH HPC Hadoop HealthApp OpenStack Mac --methods length_live hash_live random_split_live lsh_live --oracle --P 8 --cores 8 --driver-memory 3g --run oracle-main-r2
+Apache Zookeeper Linux Proxifier OpenSSH HPC Hadoop HealthApp OpenStack Mac --methods length_live hash_live random_split_live lsh_live --oracle --P 8 --cores 8 --driver-memory 3g --run oracle-main-r3
+# 5. length_exact on the large datasets
+BGL --methods length_exact --oracle --P 8 --cores 2 --driver-memory 3g --run oracle-main
+HDFS --methods length_exact --oracle --P 8 --cores 2 --driver-memory 3g --run oracle-main
+Spark --methods length_exact --oracle --P 8 --cores 1 --driver-memory 3g --run oracle-main
+Thunderbird --methods length_exact --oracle --P 8 --cores 1 --driver-memory 3g --run oracle-main
