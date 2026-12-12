@@ -11,12 +11,12 @@ HDFS --methods length_private length_live hash_private hash_live random_split_li
 Spark --methods length_private length_live hash_private hash_live random_split_live lsh_private lsh_rounds lsh_live length_private_rec length_live_rec hash_private_rec hash_live_rec lsh_live_rec --oracle --P 8 --cores 1 --driver-memory 3g --run oracle-main
 Thunderbird --methods length_private length_live hash_private hash_live random_split_live lsh_private lsh_rounds lsh_live length_private_rec length_live_rec hash_private_rec hash_live_rec lsh_live_rec --oracle --P 8 --cores 1 --driver-memory 3g --run oracle-main
 # 3. P sweep (2, 4, 12 partitions) on the 10 small and medium datasets
-Apache Zookeeper Linux Proxifier OpenSSH HPC Hadoop HealthApp OpenStack Mac --methods length_private length_live hash_private hash_live lsh_private lsh_live --oracle --P 2 4 12 --cores 8 --driver-memory 3g --run oracle-main
+# ache Zookeeper Linux Proxifier OpenSSH HPC Hadoop HealthApp OpenStack Mac --methods length_private length_live hash_private hash_live lsh_private lsh_live --oracle --P 2 4 12 --cores 8 --driver-memory 3g --run oracle-main
 # 4. repeats of the live-sharing methods (claim timing varies between runs)
 Apache Zookeeper Linux Proxifier OpenSSH HPC Hadoop HealthApp OpenStack Mac --methods length_live hash_live random_split_live lsh_live --oracle --P 8 --cores 8 --driver-memory 3g --run oracle-main-r2
 Apache Zookeeper Linux Proxifier OpenSSH HPC Hadoop HealthApp OpenStack Mac --methods length_live hash_live random_split_live lsh_live --oracle --P 8 --cores 8 --driver-memory 3g --run oracle-main-r3
 # 5. length_exact on the large datasets
-BGL --methods length_exact --oracle --P 8 --cores 1 --driver-memory 3g --run oracle-main
-HDFS --methods length_exact --oracle --P 8 --cores 1 --driver-memory 3g --run oracle-main
-Spark --methods length_exact --oracle --P 8 --cores 1 --driver-memory 3g --run oracle-main
-Thunderbird --methods length_exact --oracle --P 8 --cores 1 --driver-memory 3g --run oracle-main
+# L --methods length_exact --oracle --P 8 --cores 1 --driver-memory 3g --run oracle-main
+# FS --methods length_exact --oracle --P 8 --cores 1 --driver-memory 3g --run oracle-main
+# ark --methods length_exact --oracle --P 8 --cores 1 --driver-memory 3g --run oracle-main
+# underbird --methods length_exact --oracle --P 8 --cores 1 --driver-memory 3g --run oracle-main
