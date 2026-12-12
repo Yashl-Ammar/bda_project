@@ -183,17 +183,28 @@ def t3_calls(out, notes, runs):
         md += write_table(out, f"T3_calls_{run}", pd.DataFrame(rows),
                           f"T3. LLM calls (first + retry) by method, P = 8 — {label}",
                           f"Source: results/parallel/parallel_{run}.csv.")
-        # F1: first calls relative to the serial reference, one axis
-        if "single_private" in piv.columns:
+        # F1: first calls relative to the serial reference, one axis. The reference is single_private;
+        # where it did not fit in memory (HDFS, Spark, Thunderbird oracle) serial LibreLog's first calls.
+        ref1 = piv["single_private"].copy() if "single_private" in piv.columns else pd.Series(dtype=float)
+        sf = RES / "serial" / "serial_serial-seed42.csv"
+        if sf.exists():
+            ser = pd.read_csv(sf).drop_duplicates("dataset", keep="last").set_index("dataset").llm_calls_first
+            for ds in piv.index:
+                if pd.isna(ref1.get(ds)) and ds in ser.index:
+                    ref1.loc[ds] = ser[ds]
+                    notes.append(f"F1 ({run}): {ds} uses serial LibreLog's first calls (real LLM) as the "
+                                 f"reference, since single_private is missing there")
+        if len(ref1):
             fm = [m for m in ("length_private", "length_live", "hash_private", "hash_live") if m in piv.columns]
-            cats = [x for x in DATASETS if x in piv.index and not pd.isna(piv.loc[x, "single_private"])]
+            cats = [x for x in DATASETS if x in piv.index and not pd.isna(ref1.get(x))
+                    and all(not pd.isna(piv.loc[x, m]) for m in fm)]
             if fm and cats:
                 fig, ax = plt.subplots(figsize=(10, 3.6), dpi=150)
-                grouped_bars(ax, cats, {m: [piv.loc[c, m] / piv.loc[c, "single_private"] for c in cats] for m in fm})
+                grouped_bars(ax, cats, {m: [piv.loc[c, m] / ref1[c] for c in cats] for m in fm})
                 ax.axhline(1.0, color=INK2, linewidth=1, linestyle=(0, (3, 3)))
                 ax.text(-0.45, 1.02, "serial reference = 1", color=INK2, fontsize=8, ha="left", va="bottom")
                 style(ax, f"First LLM calls relative to the serial reference (P = 8, {label})",
-                      "first calls ÷ single_private")
+                      "first calls ÷ serial reference")
                 ax.legend(frameon=False, fontsize=8, ncol=4, loc="upper left", bbox_to_anchor=(0, -0.12))
                 fig.tight_layout()
                 fig.savefig(out / f"F1_call_ratio_{run}.png")
@@ -205,9 +216,15 @@ def t3_calls(out, notes, runs):
             fig, axes = plt.subplots(1, len(fams), figsize=(3.4 * len(fams), 3.2), dpi=150, sharey=True)
             axes = axes if len(fams) > 1 else [axes]
             ref = piv["single_private"] if "single_private" in piv.columns else None
+            # only datasets that have every P for every plotted method, so each point averages the same set
+            ps = sorted(sweep.P.unique())
+            want = [f"{f}_{k}" for f in fams for k in ("private", "live")]
+            full = [ds for ds in sweep.dataset.unique()
+                    if all(set(ps) <= set(sweep[(sweep.dataset == ds) & (sweep.method == m)].P) for m in want)]
+            notes.append(f"F2 ({run}): averaged over {len(full)} datasets with every P: {', '.join(sorted(full))}")
             for ax, fam in zip(axes, fams):
                 for m in (f"{fam}_private", f"{fam}_live"):
-                    s = sweep[sweep.method == m]
+                    s = sweep[(sweep.method == m) & sweep.dataset.isin(full)]
                     if ref is not None:
                         s = s[s.dataset.isin(ref.dropna().index)]
                         s = s.assign(r=s.llm_calls_first / s.dataset.map(ref))
