@@ -15,11 +15,15 @@ We run the LLM log parser [LibreLog](https://github.com/zeyang919/LibreLog) (ICS
 
 | Path | Contents |
 |---|---|
-| `configs/default.yaml` | Settings shared by every method (paths, Spark, Redis, LLM, LibreLog parameters). Kept fixed for fair comparisons |
-| `pipeline/` | Spark pipeline code: config loading, Spark session, Redis store with one namespace per run |
+| `configs/default.yaml` | Settings shared by every method (paths, Spark, Redis, LLM, LibreLog parameters, frozen LSH and reconciliation thresholds). Kept fixed for fair comparisons |
+| `pipeline/` | Spark session, preprocessing, partitioners (`partitioning.py`), parallel LibreLog (`parallel.py`), Redis template store (`store.py`), reconciliation (`reconcile.py`), scoring, checkpoint helpers (`durable.py`), bridge to LibreLog's code |
 | `llm_server/` | Shared LLM server (FastAPI, Llama-3-8B-Instruct 4-bit, one request at a time) and its client |
-| `scripts/` | Dataset download, D1/D2 diagnostics, smoke test |
-| `results/` | Every result used in the report, with provenance notes (see `results/README.md`) |
+| `scripts/` | Entry points: download, diagnostics, preprocessing, serial and parallel runs, partition quality, LSH and reconciliation tuning, experiment queue, report builder |
+| `plans/` | Experiment plans run by `scripts/experiments.sh`, one `run_parallel.py` call per line |
+| `results/` | Every result used in the report, one folder per experiment, each with a `NOTES.md` (command, commit, hardware). See `results/README.md` |
+| `results/report/` | Report tables (Markdown + CSV) and figures, rebuilt from `results/` by `scripts/make_report.py` |
+| `DEVIATIONS.md` | Every change to how LibreLog runs (D1 to D8) |
+| `STATUS.md` | One-page project status and key results |
 | `docs/` | Plan and gap analysis |
 | `data/`, `runs/` | Datasets and raw outputs (not in Git) |
 
@@ -42,16 +46,26 @@ Tested on WSL2 Ubuntu with 12 cores, 12 GB RAM and an RTX 3070 (8 GB).
 | Command | What it does |
 |---|---|
 | `make llm-server` | Start the LLM server. Leave it running in its own terminal; loading takes 2–6 min |
-| `make llm-test` | Send one LibreLog prompt to the server |
-| `make llm-stats` | Show LLM-call counts per run |
 | `make smoke` | End-to-end check: Spark reads Apache, Redis stores keys and claims, the server parses one line |
-| `make preprocess` | Stage 1: Spark preprocessing of all 14 datasets into `data/preprocessed/` (Parquet, about 22 min) |
-| `python scripts/diagnostics_d1d2.py` | D1/D2 length diagnostics on all 14 datasets (ground truth only, about 2 min) |
+| `make preprocess` | Spark preprocessing of all 14 datasets into `data/preprocessed/` (Parquet partitioned by length, plus the MapReduce token count; about 22 min) |
+| `make serial-small`, `make serial-rest` | Serial LibreLog baseline (LibreLog's own code, unchanged) |
+| `make partition-quality` | Template split rate and balance of each partitioner, from ground truth (no LLM) |
+| `python scripts/run_parallel.py <datasets> --methods <methods> --P 8` | Parallel LibreLog. Methods are `<single\|length\|hash\|random_split\|lsh>_<private\|live\|rounds>`, plus `length_exact`; add `_rec` for reconciliation. `--oracle` replaces the LLM with a ground-truth stand-in (no GPU) to count calls |
+| `setsid nohup bash scripts/experiments.sh plans/<plan>.txt > runs/experiments.log 2>&1 &` | Run a whole plan unattended, with retries |
+| `python scripts/make_report.py` | Rebuild every report table and figure into `results/report/<timestamp>/` |
 
-Without `make`, run the command shown for each target in the `Makefile`.
+Every long job saves a checkpoint after each group and resumes when rerun with the same command. Without `make`, run the command shown for each target in the `Makefile`.
+
+## Key results
+
+Full tables: `results/report/2026-12-13_1238/README.md`; notes per experiment in `results/*/NOTES.md`.
+
+- **Length partitioning keeps LibreLog exact:** `length_private` and `length_exact` make serial LibreLog's LLM calls and scores exactly.
+- **Sharing removes the cost of a poor split:** with hash partitioning, live Redis sharing cuts first LLM calls from 24,341 to 10,868 over 14 datasets (oracle LLM), and keeps the overhead near 2× serial from 2 to 12 workers, where private caches reach 7.5×.
+- **Final system `length_live_rec`** (length partitions, live sharing, reconciliation) matches or beats serial LibreLog's GA on all 8 medium and large datasets with the same LLM calls (HDFS 82.3 → 100.0, Thunderbird 65.9 → 82.6). Most of the accuracy gain comes from reconciliation.
+- **Live sharing is stable:** over 3 runs, call counts differed by at most 2 (2.5%).
+- **LSH splitting of large buckets** gave no speed-up on one GPU and lost accuracy on 3 datasets (reported as a negative result).
 
 ## Status
 
-- **Stage 0 (setup):** done. Environment, LLM server, all 14 datasets, D1/D2 diagnostics and the smoke test.
-- **Stage 1 (preprocessing on Spark):** done. `make preprocess` writes Parquet for all 14 datasets in about 22 minutes, validated against Loghub's ground truth (`results/preprocess/`).
-- **Next:** Stage 2, the serial LibreLog baseline.
+All stages are complete (experiments finished 2026-12-13). See `STATUS.md`.
