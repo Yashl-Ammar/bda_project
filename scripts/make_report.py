@@ -16,6 +16,7 @@ Tables (Markdown + CSV):
   T5 template consistency         same files: conflict events, extra templates, before/after _rec
   T6 reconciliation on serial     results/reconcile/reconcile_tuning_*.csv
   T7 grouping-time speedup model  results/partitioning/grouping_speedup_model_*.csv
+  T8 run-to-run stability         results/parallel/parallel_<oracle run>-r*.csv (repeats)
 Figures (PNG): F1 first-call ratio to the serial reference; F2 calls vs worker
 count; F3 template split rate by partitioner; F4 GA before/after reconciliation.
 """
@@ -328,6 +329,35 @@ def t7_model(out, notes):
                        f"Source: {f.relative_to(ROOT)}.")
 
 
+def t8_repeats(out, notes, base):
+    """T8: run-to-run stability of the live-sharing methods (claim timing varies between runs)."""
+    runs = [base] + sorted(Path(f).stem.replace("parallel_", "") for f in glob.glob(str(RES / "parallel" / f"parallel_{base}-r*.csv")))
+    if len(runs) < 2:
+        notes.append("T8: no repeat runs found")
+        return ""
+    k = ["dataset", "method"]
+    cols = {}
+    for r in runs:
+        d = load_parallel(r)
+        d = d[(d.P == 8) & d.method.str.endswith("_live")].drop_duplicates(k, keep="last")
+        cols[r] = d.set_index(k).llm_calls_first
+    j = pd.concat(cols, axis=1, join="inner").dropna()
+    rows = []
+    for ds in [x for x in DATASETS if x in j.index.get_level_values(0)]:
+        for m in [m for m in HEADLINE if (ds, m) in j.index]:
+            v = j.loc[(ds, m)]
+            rng = int(v.max() - v.min())
+            rows.append({"Dataset": ds, "Method": m, **{r: f"{int(v[r]):,}" for r in runs},
+                         "Range": rng, "Range %": f"{100 * rng / v.mean():.1f}"})
+    df = pd.DataFrame(rows)
+    rngs = j.max(axis=1) - j.min(axis=1)
+    note = (f"First LLM calls at P = 8, oracle LLM, {len(runs)} runs ({', '.join(runs)}). "
+            f"{int((rngs == 0).sum())} of {len(j)} configurations identical in every run; "
+            f"largest range {int(rngs.max())} calls ({100 * (rngs / j.mean(axis=1)).max():.1f}%). "
+            f"Source: results/parallel/parallel_<run>.csv.")
+    return write_table(out, "T8_repeats", df, "T8. Run-to-run stability of live sharing", note)
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--oracle-run", default="oracle-main")
@@ -339,7 +369,8 @@ def main() -> int:
     runs = [(args.oracle_run, "oracle LLM"), (args.llm_run, "real LLM")]
     parts = [t1_serial(out, notes), t2_partition(out, notes), t3_calls(out, notes, runs),
              t4_accuracy(out, notes, args.llm_run), t5_consistency(out, notes, runs),
-             t6_reconcile(out, notes), t7_model(out, notes)]
+             t6_reconcile(out, notes), t7_model(out, notes),
+             t8_repeats(out, notes, args.oracle_run)]
     readme = (f"# Report tables and figures ({out.name})\n\nBuilt by `python scripts/make_report.py` from "
               "the committed results in `results/`.\n\n")
     if notes:
